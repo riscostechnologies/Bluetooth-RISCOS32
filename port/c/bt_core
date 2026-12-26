@@ -2264,6 +2264,7 @@ const uint8_t *(*btc_vendor_patch)(uint8_t, uint16_t, uint16_t, uint8_t, uint8_t
 int (*btc_vendor_needs_security)(uint8_t, uint16_t, uint16_t);
 int (*btc_vendor_requires_rom)(uint8_t, uint16_t, uint16_t);
 int (*btc_intel_usb_probe)(void);
+int (*btc_intel_old_usb_probe)(void);
 int (*btc_bcm_usb_probe)(void);
 int (*btc_mtk_usb_probe)(void);
 const uint8_t *(*btc_intel_firmware)(const char *, uint32_t *);
@@ -2282,6 +2283,9 @@ static void intel_release(btc_core *core)
     if (core->bcm_image_owned != NULL && btc_intel_firmware_release != NULL)
         btc_intel_firmware_release(core->bcm_image_owned);
     core->bcm_image_owned = NULL;
+    if (core->intel_old_image_owned != NULL && btc_intel_firmware_release != NULL)
+        btc_intel_firmware_release(core->intel_old_image_owned);
+    core->intel_old_image_owned = NULL;
 }
 
 static void intel_pump(btc_core *core)
@@ -2407,6 +2411,28 @@ static void boot_pump(btc_core *core)
     {
         btc_intel_firmware_release(core->bcm_image_owned);
         core->bcm_image_owned = NULL;
+    }
+    if (core->intel_old_image_owned != NULL && core->boot.vendor == BTV_VENDOR_NONE)
+    {
+        btc_intel_firmware_release(core->intel_old_image_owned);
+        core->intel_old_image_owned = NULL;
+        core->boot.patch = NULL;
+        core->boot.patch_bytes = 0;
+    }
+    if (core->boot.vendor == BTV_VENDOR_INTEL_OLD_NEED_IMAGE)
+    {
+        uint32_t image_bytes = 0;
+        const uint8_t *image = btc_intel_firmware != NULL && btc_intel_firmware_release != NULL ?
+            btc_intel_firmware("ibt_old_3168", &image_bytes) : NULL;
+        if (image == NULL || !btv_hci_bootstrap_intel_old_image(&core->boot, image, image_bytes))
+        {
+            if (image != NULL) btc_intel_firmware_release(image);
+            btc_note("Intel legacy firmware missing or invalid", 0);
+            fail(core, 0x0400u | BTV_BOOT_FIRMWARE_ERROR);
+            return;
+        }
+        core->intel_old_image_owned = image;
+        btc_note("Intel legacy firmware bytes", image_bytes);
     }
     if (core->boot.vendor == BTV_VENDOR_BCM_NEED_IMAGE)
     {
@@ -2585,6 +2611,8 @@ static void transport_up(btc_core *core)
     }
     else if (btc_bcm_usb_probe != 0 && btc_bcm_usb_probe())
         (void)btv_hci_bootstrap_bcm_probe(&core->boot);
+    else if (btc_intel_old_usb_probe != 0 && btc_intel_old_usb_probe())
+        (void)btv_hci_bootstrap_intel_old_probe(&core->boot);
     else if (btc_intel_usb_probe != 0 && btc_intel_usb_probe())
     {
         if (btc_intel_firmware != 0 && btc_intel_firmware_release != 0)

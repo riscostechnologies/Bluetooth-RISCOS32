@@ -63,8 +63,18 @@ enum btv_boot_vendor
     BTV_VENDOR_INTEL_CONFIG, /* send one validated DDC record per command */
     BTV_VENDOR_BCM_VERSION, BTV_VENDOR_BCM_NEED_IMAGE,
     BTV_VENDOR_BCM_RESET, BTV_VENDOR_BCM_MINI, BTV_VENDOR_BCM_PAUSE,
-    BTV_VENDOR_BCM_DOWNLOAD, BTV_VENDOR_BCM_SETTLE
+    BTV_VENDOR_BCM_DOWNLOAD, BTV_VENDOR_BCM_SETTLE,
+    BTV_VENDOR_INTEL_OLD_RESET, BTV_VENDOR_INTEL_OLD_VERSION,
+    BTV_VENDOR_INTEL_OLD_NEED_IMAGE, BTV_VENDOR_INTEL_OLD_ENTER,
+    BTV_VENDOR_INTEL_OLD_DOWNLOAD, BTV_VENDOR_INTEL_OLD_EXIT
 };
+
+/* Intel 7265/3168 legacy boot path, distinct from the signed SFI loader.
+ * The image stays caller-owned until this path leaves the vendor stages. */
+int btv_hci_intel_old_usb(uint16_t vendor, uint16_t product);
+int btv_hci_bootstrap_intel_old_probe(btv_hci_bootstrap *boot);
+int btv_hci_bootstrap_intel_old_image(btv_hci_bootstrap *boot,
+                                      const uint8_t *image, size_t bytes);
 
 /* Exact BCM20703 USB identities backed by the supplied HCD image. */
 int btv_hci_bcm_usb(uint16_t vendor, uint16_t product);

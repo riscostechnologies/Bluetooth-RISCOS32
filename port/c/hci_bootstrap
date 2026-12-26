@@ -787,6 +787,88 @@ int btv_hci_bootstrap_vendor_probe(btv_hci_bootstrap *boot)
 /* Controller identities and response formats reference FreeBSD iwmbtfw,
  * copyright 2013 Adrian Chadd, 2019 Vladimir Kondratyev and 2023 Future
  * Crew LLC. See THIRD-PARTY-NOTICES.md. This query only reads state. */
+/* Intel's older 7265/3168 parts use BSEQ, not the later signed SFI format.
+ * The command/event container and manufacturer-mode sequence are described
+ * by Fuchsia's Intel HCI firmware loader and vendor interface.
+ * Copyright 2017, 2019 The Fuchsia Authors.
+ *
+ * Redistribution and use in source and binary forms, with or without
+ * modification, are permitted provided that the following conditions are
+ * met:
+ *
+ *   * Redistributions of source code must retain the above copyright
+ * notice, this list of conditions and the following disclaimer.
+ *   * Redistributions in binary form must reproduce the above
+ * copyright notice, this list of conditions and the following disclaimer
+ * in the documentation and/or other materials provided with the
+ * distribution.
+ *
+ * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
+ * "AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
+ * LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR
+ * A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT
+ * OWNER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
+ * SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT
+ * LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
+ * DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
+ * THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+ * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+ * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE. */
+int btv_hci_intel_old_usb(uint16_t vendor, uint16_t product)
+{
+    return vendor == 0x8087u && (product == 0x0a2au || product == 0x0aa7u);
+}
+
+int btv_hci_bootstrap_intel_old_probe(btv_hci_bootstrap *boot)
+{
+    if (boot == NULL || boot->stage != BTV_BOOT_RESET || boot->awaiting) return 0;
+    boot->vendor = BTV_VENDOR_INTEL_OLD_RESET;
+    return 1;
+}
+
+int btv_hci_bootstrap_intel_old_image(btv_hci_bootstrap *boot,
+                                      const uint8_t *image, size_t bytes)
+{
+    size_t at = 0, i;
+    uint32_t crc = 0xffffffffu;
+    unsigned int bit, patches = 0;
+    if (boot == NULL || boot->vendor != BTV_VENDOR_INTEL_OLD_NEED_IMAGE ||
+        image == NULL || bytes != 46893u) return 0;
+    /* The selected image is headerless. Check the exact supplied image;
+     * CRC guards against mistakes, not malicious replacement. */
+    for (i = 0; i < bytes; ++i)
+    {
+        crc ^= image[i];
+        for (bit = 0; bit < 8; ++bit)
+            crc = (crc >> 1) ^ (0xedb88320u & (0u - (crc & 1u)));
+    }
+    if ((crc ^ 0xffffffffu) != 0xfd71118fu) return 0;
+    while (at < bytes)
+    {
+        size_t command, event;
+        uint16_t opcode;
+        if (bytes - at < 4 || image[at] != 1) return 0;
+        opcode = read16(image + at + 1);
+        if (opcode != 0xfc8bu && opcode != 0xfc8eu) return 0;
+        command = 4u + image[at + 3];
+        if (command > bytes - at) return 0;
+        at += command;
+        if (bytes - at < 7 || image[at] != 2 || image[at + 1] != 0x0e)
+            return 0;
+        event = 3u + image[at + 2];
+        if (event > bytes - at || image[at + 2] < 4 ||
+            read16(image + at + 4) != opcode || image[at + 6] != 0) return 0;
+        at += event;
+        if (opcode == 0xfc8eu) ++patches;
+    }
+    if (patches == 0) return 0;
+    boot->patch = image;
+    boot->patch_bytes = (uint32_t)bytes;
+    boot->patch_sent = 0;
+    boot->vendor = BTV_VENDOR_INTEL_OLD_ENTER;
+    return 1;
+}
+
 int btv_hci_intel_usb(uint16_t vendor, uint16_t product)
 {
     if (vendor != 0x8087u) return 0;
@@ -1227,6 +1309,27 @@ static size_t vendor_command(const btv_hci_bootstrap *boot, uint8_t *output,
         memcpy(output, boot->patch + boot->patch_sent, n);
         return n;
     }
+    if (boot->vendor == BTV_VENDOR_INTEL_OLD_RESET)
+        return btv_hci_command(output, capacity, 0x0c03u, NULL, 0);
+    if (boot->vendor == BTV_VENDOR_INTEL_OLD_VERSION)
+        return btv_hci_command(output, capacity, 0xfc05u, NULL, 0);
+    if (boot->vendor == BTV_VENDOR_INTEL_OLD_ENTER ||
+        boot->vendor == BTV_VENDOR_INTEL_OLD_EXIT)
+    {
+        uint8_t mode[2];
+        mode[0] = boot->vendor == BTV_VENDOR_INTEL_OLD_ENTER ? 1 : 0;
+        mode[1] = mode[0] ? 0 : 2;
+        return btv_hci_command(output, capacity, 0xfc11u, mode, sizeof mode);
+    }
+    if (boot->vendor == BTV_VENDOR_INTEL_OLD_DOWNLOAD)
+    {
+        size_t n;
+        if (boot->patch == NULL || boot->patch_sent >= boot->patch_bytes) return 0;
+        n = 3u + boot->patch[boot->patch_sent + 3u];
+        if (output == NULL || capacity < n) return 0;
+        memcpy(output, boot->patch + boot->patch_sent + 1u, n);
+        return n;
+    }
     if (boot->vendor == BTV_VENDOR_INTEL_VERSION)
     {
         static const uint8_t parameter = 0xff;
@@ -1266,7 +1369,8 @@ size_t btv_hci_bootstrap_command(const btv_hci_bootstrap *boot, uint8_t *output,
     if (boot->vendor == BTV_VENDOR_NEED_PATCH || boot->vendor == BTV_VENDOR_INTEL_NEED_IMAGE ||
         boot->vendor == BTV_VENDOR_INTEL_NEED_CONFIG ||
         boot->vendor == BTV_VENDOR_INTEL_TRANSFER || boot->vendor == BTV_VENDOR_BCM_NEED_IMAGE ||
-        boot->vendor == BTV_VENDOR_BCM_PAUSE || boot->vendor == BTV_VENDOR_BCM_SETTLE) return 0;
+        boot->vendor == BTV_VENDOR_BCM_PAUSE || boot->vendor == BTV_VENDOR_BCM_SETTLE ||
+        boot->vendor == BTV_VENDOR_INTEL_OLD_NEED_IMAGE) return 0;
     if (boot->vendor != BTV_VENDOR_NONE)
         return vendor_command(boot, output, capacity);
     return btv_hci_command(output, capacity, opcodes[boot->stage],
@@ -1297,6 +1401,12 @@ static int vendor_event(btv_hci_bootstrap *boot, const uint8_t *packet,
                         boot->vendor == BTV_VENDOR_BCM_MINI ? 0xfc2eu :
                         boot->vendor == BTV_VENDOR_BCM_DOWNLOAD ?
                             read16(boot->patch + boot->patch_sent) :
+                        boot->vendor == BTV_VENDOR_INTEL_OLD_RESET ? 0x0c03u :
+                        boot->vendor == BTV_VENDOR_INTEL_OLD_VERSION ? 0xfc05u :
+                        boot->vendor == BTV_VENDOR_INTEL_OLD_ENTER ||
+                        boot->vendor == BTV_VENDOR_INTEL_OLD_EXIT ? 0xfc11u :
+                        boot->vendor == BTV_VENDOR_INTEL_OLD_DOWNLOAD ?
+                            read16(boot->patch + boot->patch_sent + 1u) :
                         boot->vendor == BTV_VENDOR_INTEL_VERSION ? 0xfc05u :
                         boot->vendor == BTV_VENDOR_INTEL_PARAMS ? 0xfc0du :
                         boot->vendor == BTV_VENDOR_INTEL_CONFIG ? 0xfc8bu :
@@ -1308,6 +1418,44 @@ static int vendor_event(btv_hci_bootstrap *boot, const uint8_t *packet,
     boot->changed = now;
     switch (boot->vendor)
     {
+    case BTV_VENDOR_INTEL_OLD_RESET:
+        if (packet[0] != 0x0e || bytes != 6 || status != 0)
+            return fail(boot, status ? BTV_BOOT_CONTROLLER_ERROR : BTV_BOOT_BAD_EVENT, status);
+        /* Some older Intel radios advertise zero command credits on their
+         * first completion. The initial reset is the documented workaround. */
+        if (!boot->scheduler_owned && boot->credits == 0) boot->credits = 1;
+        boot->vendor = BTV_VENDOR_INTEL_OLD_VERSION;
+        return 1;
+    case BTV_VENDOR_INTEL_OLD_VERSION:
+        if (packet[0] != 0x0e || bytes != 15 || status != 0 ||
+            packet[6] != 0x37 || packet[7] != 0x08 || packet[8] != 0x10)
+            return fail(boot, status ? BTV_BOOT_CONTROLLER_ERROR : BTV_BOOT_FIRMWARE_ERROR, status);
+        if (packet[14] != 0) { boot->vendor = BTV_VENDOR_NONE; return 1; }
+        if (packet[9] != 0x22 || packet[10] != 0x50 || packet[11] != 0x19 ||
+            packet[12] != 0x14 || packet[13] != 0x0f)
+            return fail(boot, BTV_BOOT_FIRMWARE_ERROR, 0);
+        boot->vendor = BTV_VENDOR_INTEL_OLD_NEED_IMAGE;
+        return 1;
+    case BTV_VENDOR_INTEL_OLD_ENTER:
+    case BTV_VENDOR_INTEL_OLD_EXIT:
+        if (packet[0] != 0x0e || bytes != 6 || status != 0)
+            return fail(boot, status ? BTV_BOOT_CONTROLLER_ERROR : BTV_BOOT_BAD_EVENT, status);
+        boot->vendor = boot->vendor == BTV_VENDOR_INTEL_OLD_ENTER ?
+                       BTV_VENDOR_INTEL_OLD_DOWNLOAD : BTV_VENDOR_NONE;
+        return 1;
+    case BTV_VENDOR_INTEL_OLD_DOWNLOAD:
+    {
+        size_t event_at = boot->patch_sent + 4u + boot->patch[boot->patch_sent + 3u];
+        size_t event_bytes = 2u + boot->patch[event_at + 2u];
+        const uint8_t *expected_event = boot->patch + event_at + 1u;
+        /* Command credits are a live controller value, not firmware data. */
+        if (status != 0 || bytes != event_bytes || packet[0] != expected_event[0] ||
+            packet[1] != expected_event[1] || memcmp(packet + 3, expected_event + 3, bytes - 3u))
+            return fail(boot, status ? BTV_BOOT_CONTROLLER_ERROR : BTV_BOOT_BAD_EVENT, status);
+        boot->patch_sent = (uint32_t)(event_at + 1u + event_bytes);
+        if (boot->patch_sent == boot->patch_bytes) boot->vendor = BTV_VENDOR_INTEL_OLD_EXIT;
+        return 1;
+    }
     case BTV_VENDOR_BCM_VERSION:
         /* Never send this image to a controller that does not identify as
          * Broadcom, even if it has the expected USB vendor/product pair. */

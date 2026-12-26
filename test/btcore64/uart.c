@@ -798,6 +798,86 @@ static void intel_transfer_checks(void)
           transfer.phase==BTV_INTEL_RESET_READY);
 }
 
+static void intel_old_firmware(void)
+{
+    static const uint8_t reset[] = {0x0e,4,0,0x03,0x0c,0};
+    static const uint8_t version[] = {0x0e,13,1,0x05,0xfc,0,
+                                      0x37,0x08,0x10,0x22,0x50,0x19,0x14,0x0f,0};
+    static const uint8_t mode[] = {0x0e,4,1,0x11,0xfc,0};
+    uint8_t command[260], event[260], alternate[sizeof version];
+    btv_hci_bootstrap boot, copy;
+    uint8_t *image; size_t bytes=0, n, at, event_bytes;
+    unsigned int records=0;
+    image=read_fixture("ibt_old_3168", &bytes);
+    CHECK("legacy Intel fixture is available", image != NULL && bytes == 46893u);
+    if (image == NULL) return;
+    CHECK("legacy Intel identities are exact", btv_hci_intel_old_usb(0x8087,0x0a2a) &&
+          btv_hci_intel_old_usb(0x8087,0x0aa7) && !btv_hci_intel_old_usb(0x8087,0x0a2b) &&
+          !btv_hci_intel_old_usb(0x1234,0x0aa7));
+    btv_hci_bootstrap_start(&boot,1,0);
+    CHECK("legacy Intel starts with reset", btv_hci_bootstrap_intel_old_probe(&boot) &&
+          btv_hci_bootstrap_command(&boot,command,sizeof command)==3 && command[0]==3 &&
+          btv_hci_bootstrap_sent(&boot,2));
+    CHECK("the first zero-credit completion can proceed to version",
+          btv_hci_bootstrap_event(&boot,reset,sizeof reset,3)==1 && boot.credits==1 &&
+          btv_hci_bootstrap_command(&boot,command,sizeof command)==3 && command[0]==5 &&
+          btv_hci_bootstrap_sent(&boot,4));
+    copy=boot; memcpy(alternate,version,sizeof version); alternate[10]^=1;
+    CHECK("unrecognised firmware revision cannot receive the image",
+          btv_hci_bootstrap_event(&copy,alternate,sizeof alternate,5)<0 &&
+          copy.error==BTV_BOOT_FIRMWARE_ERROR);
+    copy=boot; memcpy(alternate,version,sizeof version); alternate[14]=1;
+    CHECK("already patched legacy controller skips firmware loading",
+          btv_hci_bootstrap_event(&copy,alternate,sizeof alternate,5)==1 && copy.vendor==BTV_VENDOR_NONE);
+    CHECK("exact unpatched revision asks for its firmware",
+          btv_hci_bootstrap_event(&boot,version,sizeof version,5)==1 &&
+          boot.vendor==BTV_VENDOR_INTEL_OLD_NEED_IMAGE);
+    copy=boot;
+    CHECK("truncated Intel firmware is rejected before manufacturer mode",
+          !btv_hci_bootstrap_intel_old_image(&copy,image,bytes-1u) &&
+          copy.vendor==BTV_VENDOR_INTEL_OLD_NEED_IMAGE);
+    copy=boot; image[100]^=1;
+    CHECK("changed image is rejected before manufacturer mode",
+          !btv_hci_bootstrap_intel_old_image(&copy,image,bytes) &&
+          copy.vendor==BTV_VENDOR_INTEL_OLD_NEED_IMAGE);
+    image[100]^=1;
+    CHECK("complete supplied Intel image is validated",
+          btv_hci_bootstrap_intel_old_image(&boot,image,bytes) &&
+          boot.vendor==BTV_VENDOR_INTEL_OLD_ENTER &&
+          btv_hci_bootstrap_command(&boot,command,sizeof command)==5 &&
+          command[0]==0x11 && command[3]==1 && command[4]==0 &&
+          btv_hci_bootstrap_sent(&boot,6) &&
+          btv_hci_bootstrap_event(&boot,mode,sizeof mode,7)==1);
+    while (boot.vendor==BTV_VENDOR_INTEL_OLD_DOWNLOAD && records<200)
+    {
+        at=boot.patch_sent;
+        n=btv_hci_bootstrap_command(&boot,command,sizeof command);
+        if (n != 3u+image[at+3] || memcmp(command,image+at+1,n)) break;
+        at += 4u+image[at+3];
+        event_bytes=2u+image[at+2];
+        memcpy(event,image+at+1,event_bytes);
+        event[2]=2; /* live command credits need not match the image */
+        if (!btv_hci_bootstrap_sent(&boot,8+records*2)) break;
+        if (records==0)
+        {
+            copy=boot; event[event_bytes-1]^=1;
+            CHECK("unexpected Intel record response stops the download",
+                  btv_hci_bootstrap_event(&copy,event,event_bytes,9)<0);
+            event[event_bytes-1]^=1;
+        }
+        if (btv_hci_bootstrap_event(&boot,event,event_bytes,9+records*2)!=1) break;
+        ++records;
+    }
+    CHECK("all 189 image commands receive their expected events", records==189 &&
+          boot.patch_sent==bytes && boot.vendor==BTV_VENDOR_INTEL_OLD_EXIT);
+    CHECK("exit manufacturer mode activates the patch",
+          btv_hci_bootstrap_command(&boot,command,sizeof command)==5 &&
+          command[0]==0x11 && command[3]==0 && command[4]==2 &&
+          btv_hci_bootstrap_sent(&boot,400) &&
+          btv_hci_bootstrap_event(&boot,mode,sizeof mode,401)==1 && boot.vendor==BTV_VENDOR_NONE);
+    free(image);
+}
+
 static void intel_firmware_selection(void)
 {
     static const uint8_t legacy[] = {0x0e,13,1,0x05,0xfc,0,0x37,0x0b,1,6,2,0,0,0,0};
@@ -1426,6 +1506,7 @@ int main(void)
     mediatek_plan_checks();
     mediatek_real_fixture_checks();
     intel_bootstrap();
+    intel_old_firmware();
     intel_firmware_selection();
     intel_transfer_checks();
     intel_sfi_checks();

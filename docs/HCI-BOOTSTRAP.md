@@ -66,6 +66,31 @@ host simulations; physical hardware remains unverified.
 The HCD command framing and timing follow the published
 [LM Technologies firmware patch guide](https://wiki.lm-technologies.com/firmware-patch-guide-lm506/).
 
+## Experimental legacy Intel USB startup
+
+USB IDs `8087:0a2a` and `8087:0aa7` identify older Intel Bluetooth devices.
+After an initial reset, the legacy version query identifies the hardware and
+whether it already has a patch. An unpatched controller must report hardware
+`37.8.10` and firmware `22.50.19.14.f` (values in hexadecimal) to receive the
+supplied `ibt_old_3168` image. Other unpatched versions fail before entering
+manufacturer mode. Already-patched `37.8.10` controllers skip the download.
+
+The unmodified image is `ibt-hw-37.8.10-fw-22.50.19.14.f.bseq` from the
+installed `linux-firmware-intel-wireless` package
+`20260915.git1522c78a-0ubuntu1.1`; SHA-256:
+`4a95c20b26d159452c56ef888a18c6e08f9b71611d2cd66d02c6e2725767de61`.
+Before enabling manufacturer mode, the loader checks its length, CRC and
+complete command/event framing. It sends one command at a time and validates
+the corresponding event, then exits manufacturer mode with patch activation.
+The caller retains the image until the sequence finishes or stops.
+
+Host tests exercise the complete image through the bootstrap and core,
+including missing or changed firmware and controller rejection. This path has
+not been verified on a physical Intel adapter or RISC OS machine. The BSEQ
+container and startup sequence are described in Fuchsia's BSD-licensed
+[firmware loader](https://fuchsia.googlesource.com/fuchsia/+/refs/heads/compat/33/src/connectivity/bluetooth/hci/vendor/intel/firmware_loader.cc)
+and [device setup](https://fuchsia.googlesource.com/fuchsia/+/refs/heads/compat/33/src/connectivity/bluetooth/hci/vendor/intel/device.cc).
+
 ## Experimental MediaTek USB startup
 
 The startup sequence identifies selected MT7902, MT7922 and MT7961 controllers

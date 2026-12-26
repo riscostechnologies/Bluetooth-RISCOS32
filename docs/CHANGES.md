@@ -1,5 +1,14 @@
 # BluetoothVoice changes
 
+## Development build 1.27 (26 Dec 2026)
+
+* Add experimental firmware loading for the legacy Intel 7265/3168 USB IDs
+  `8087:0a2a` and `8087:0aa7`, limited to the one supported unpatched firmware
+  revision. Already-patched matching controllers continue without a download;
+  unknown revisions and missing or altered images stop safely.
+* Host simulations exercise the entire supplied image, startup, and error
+  handling. Physical adapter and RISC OS hardware testing is still needed.
+
 ## Development build 1.26 (26 Dec 2026)
 
 * Consumer-control bitmaps with more than eight controls use both existing
