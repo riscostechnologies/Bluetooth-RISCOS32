@@ -41,6 +41,16 @@ static unsigned int queue_head, queue_tail;
 #define TICKETS 262144
 static uint8_t ticket_kind[TICKETS];
 static uint32_t next_ticket;
+#ifdef BTV_TEST_NATIVE_CONTROL
+static uint32_t native_ticket_map[TICKETS];
+void native_test_setup(void);
+void native_test_shutdown(void);
+int native_test_bridge_submit(unsigned int,const uint8_t *,uint32_t,uint32_t,uint32_t *,uint32_t *);
+int native_test_bridge_control(uint32_t,uint32_t,const uint8_t *,uint32_t,uint32_t *);
+int native_test_complete(uint32_t,const uint8_t *,uint32_t,int,btv_host_bridge_completion *);
+int native_test_counts(unsigned *,unsigned *,unsigned *,unsigned *);
+int native_test_unplug(uint32_t,btv_host_bridge_completion *);
+#endif
 static int fake_mtk, fake_mtk_fault;
 static uint32_t fake_mtk_chip=0x7922u, fake_mtk_revision, fake_mtk_flavor;
 static unsigned mtk_empty_reads, mtk_reset_writes, mtk_commands;
@@ -214,12 +224,18 @@ int btv_host_bridge_boot(void)
 
 int btv_host_bridge_open(uint32_t *windows_error)
 {
+#ifdef BTV_TEST_NATIVE_CONTROL
+    if (fake_mtk) native_test_setup();
+#endif
 	*windows_error = 0;
 	return BTV_HOST_BRIDGE_OK;
 }
 
 int btv_host_bridge_close(uint32_t *windows_error)
 {
+#ifdef BTV_TEST_NATIVE_CONTROL
+    if (fake_mtk) native_test_shutdown();
+#endif
 	*windows_error = 0;
 	return BTV_HOST_BRIDGE_OK;
 }
@@ -237,6 +253,12 @@ int btv_host_bridge_submit(unsigned int kind, const uint8_t *data,
 	*windows_error = 0;
 	*ticket = ++next_ticket;
 	ticket_kind[*ticket % TICKETS] = (uint8_t)kind;
+#ifdef BTV_TEST_NATIVE_CONTROL
+    if (fake_mtk && kind==BTV_HOST_BRIDGE_COMMAND) {
+        int r=native_test_bridge_submit(kind,data,bytes,packets,&native_ticket_map[*ticket % TICKETS],windows_error);
+        if (r!=BTV_HOST_BRIDGE_OK) return r;
+    }
+#endif
 	if (kind == BTV_HOST_BRIDGE_COMMAND) {
         if (fake_mtk && bytes >= 5 && data[0]==0x6f && data[1]==0xfc) {
             mtk_op=data[4]; ++mtk_commands; mtk_check_command(data,bytes);
@@ -297,7 +319,11 @@ int btv_host_bridge_usb_control(uint32_t r3, uint32_t r4, const uint8_t *data,
              data[0]==1 && data[1]==0 && data[2]==1 && data[3]==0) {
         mtk_ticket_type[slot]=5; ++mtk_reset_writes;
     } else return BTV_HOST_BRIDGE_INVALID;
+#ifdef BTV_TEST_NATIVE_CONTROL
+    return native_test_bridge_control(r3,r4,data,bytes,&native_ticket_map[slot]);
+#else
     return BTV_HOST_BRIDGE_OK;
+#endif
 }
 
 int btv_host_bridge_poll(uint32_t ticket, btv_host_bridge_completion *c)
@@ -319,9 +345,19 @@ int btv_host_bridge_poll(uint32_t ticket, btv_host_bridge_completion *c)
                 if(fake_mtk_fault==2) ev[2]=9;
                 memcpy(c->data,ev,sizeof ev); c->bytes=sizeof ev; }
         } else if (type==5) c->bytes=(fake_mtk_fault==4)?3:4;
+#ifdef BTV_TEST_NATIVE_CONTROL
+        if (fake_mtk_fault==5 && type==4)
+            return native_test_unplug(native_ticket_map[ticket % TICKETS],c);
+        return native_test_complete(native_ticket_map[ticket % TICKETS],c->data,c->bytes,0,c);
+#else
         return BTV_HOST_BRIDGE_OK;
+#endif
     }
 	if (kind == BTV_HOST_BRIDGE_COMMAND) {
+#ifdef BTV_TEST_NATIVE_CONTROL
+        if (fake_mtk)
+            return native_test_complete(native_ticket_map[ticket % TICKETS],NULL,0,ticket_failed[ticket % TICKETS],c);
+#endif
 		if (ticket_failed[ticket % TICKETS]) c->error = 1;
 		return BTV_HOST_BRIDGE_OK;
 	}
@@ -2092,6 +2128,12 @@ static void mediatek_core_startup(void)
     for(i=0;i<400 && core.state!=BTC_READY && core.state!=BTC_FAILED;++i) pump(1);
     CHECK("MT7922 firmware reaches normal ready state",core.state==BTC_READY && mtk_commands==3 && mtk_reset_writes==1 && mtk_empty_reads==1 && !mtk_bad_packet && mtk_total_bytes==4);
     CHECK("MT7922 image released once",mtk_loads==1 && mtk_releases==1 && core.mtk_image_owned==NULL);
+#ifdef BTV_TEST_NATIVE_CONTROL
+    { unsigned reads,writes,commands,releases;
+      CHECK("core completes through native transport and USBDriver",
+            native_test_counts(&reads,&writes,&commands,&releases) && reads>=7 && writes==1 &&
+            commands>=3 && releases==reads+writes+commands); }
+#endif
     CHECK("firmware commands precede normal HCI reset",sent_count>3 && opcode_of(0)==0xfc6f && opcode_of(1)==0xfc6f && opcode_of(2)==0xfc6f && opcode_of(3)==0x0c03);
     btc_stop(&core); for(i=0;i<20 && core.state!=BTC_OFF;++i) pump(1);
     mtk_missing=1; queue_head=queue_tail=sent_count=0; mtk_commands=0;
@@ -2128,6 +2170,16 @@ static void mediatek_core_startup(void)
     CHECK("short endpoint write stops before enable",core.state==BTC_FAILED && mtk_commands==2);
     for(i=0;i<20 && core.state!=BTC_OFF;++i) pump(1);
     CHECK("short endpoint write releases firmware",core.state==BTC_OFF && mtk_releases==5);
+#ifdef BTV_TEST_NATIVE_CONTROL
+    fake_mtk_fault=5; mtk_empty_reads=0; queue_head=queue_tail=sent_count=0; mtk_commands=0;
+    CHECK("unplug test starts",btc_start(&core,(struct btc_profiles *)profiles_storage,&completion,clock_ms));
+    for(i=0;i<100 && core.state!=BTC_FAILED;++i) pump(1);
+    CHECK("unplug during WMT read fails without more commands",core.state==BTC_FAILED && mtk_commands==1);
+    for(i=0;i<20 && core.state!=BTC_OFF;++i) pump(1);
+    { unsigned reads,writes,commands,releases;
+      CHECK("late cancelled read does not write into freed ticket",
+            core.state==BTC_OFF && mtk_releases==6 && native_test_counts(&reads,&writes,&commands,&releases)); }
+#endif
     fake_mtk_fault=0;
     {
         static const struct { uint32_t chip,revision,flavor; const char *leaf,*file; } fixtures[]={
@@ -2144,6 +2196,12 @@ static void mediatek_core_startup(void)
             CHECK("real MediaTek fixture starts in core",btc_start(&core,(struct btc_profiles *)profiles_storage,&completion,clock_ms));
             for(i=0;i<15000 && core.state!=BTC_READY && core.state!=BTC_FAILED;++i) pump(1);
             CHECK("real MediaTek image drives complete startup",core.state==BTC_READY && mtk_commands>1000 && mtk_real_image==NULL && !mtk_bad_packet && mtk_total_bytes>400000);
+#ifdef BTV_TEST_NATIVE_CONTROL
+            { unsigned reads,writes,commands,releases;
+              CHECK("full firmware crosses native USBDriver tickets",
+                    native_test_counts(&reads,&writes,&commands,&releases) && reads>1000 && writes==1 &&
+                    commands>1000 && releases==reads+writes+commands); }
+#endif
             btc_stop(&core);for(i=0;i<20 && core.state!=BTC_OFF;++i) pump(1);
         }
         mtk_use_real=0;

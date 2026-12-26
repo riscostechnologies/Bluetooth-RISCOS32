@@ -109,7 +109,9 @@ mtk_7961_1a_2  671d18fd594a73bc4747c1922b17271878c8bb26fa8fd122238e797d52e337e9
 ```
 
 Host checks simulate complete startup and verify every emitted firmware byte
-using the supplied images. To test other unmodified versions, set
+using the supplied images. A separate integrated simulation drives the actual
+core, native ticket handling and USBDriver control functions together; the
+host controller and DeviceFS calls remain simulated. To test other unmodified versions, set
 `BTV_MTK_FIXTURE_DIR` to a directory containing the four upstream filenames
 above before running `sh test/btcore64/run.sh`. The formats and WMT commands are referenced against
 ISC-licensed [MediaTek btmtk.c](https://github.com/torvalds/linux/blob/master/drivers/bluetooth/btmtk.c).

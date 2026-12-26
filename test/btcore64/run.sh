@@ -453,3 +453,7 @@ gcc $CF -std=c99 "$O/usb-control.c" -o "$O/usb-control"
 python3 "$T/usb_control_bridge.py" "$B" "$O/usb-control.c" "$O/usb-control-bridge.c"
 gcc $CF -std=c99 "$O/usb-control-bridge.c" -o "$O/usb-control-bridge"
 "$O/usb-control-bridge"
+# Exercise the core, host bridge, native tickets and USBDriver control code
+# together, with only the controller and DeviceFS SWIs simulated.
+python3 "$T/usb_control_stack.py" "$B" "$O/usb-control.c" "$O/usb-control-stack.c"
+CF="$CF -DBTV_TEST_NATIVE_CONTROL" run native-stack "-x c $T/checks.c -x c $O/usb-control-stack.c" bt_core bt_reconnect hci_bootstrap hci_stream hci_frame hci_version rtl_firmware usb_transport

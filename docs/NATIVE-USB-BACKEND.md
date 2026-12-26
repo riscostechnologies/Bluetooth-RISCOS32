@@ -77,16 +77,30 @@ not infer a length by inspecting unchanged buffer bytes or private driver
 memory. This observation has not been tested against a physical MediaTek
 controller.
 
-The matching 1.35 source was recovered from the local `BlueToothSource` tree:
-`port/usbdriver-colin/usbmodule` (SHA-256
-`564fe54c696a63326c03a61e8eaf88145d287528902209d689dc9ace69d3ecc1`). Its
-previous build output has the same hash as the bundled binary. The existing
+The matching 1.35 source was recovered from the local `BlueToothSource` tree.
+The original, unmodified `usbmodule` had SHA-256
+`564fe54c696a63326c03a61e8eaf88145d287528902209d689dc9ace69d3ecc1`;
+`port/usbdriver-colin/usbmodule` contains the experimental modifications and
+therefore has a different hash. The original build output matches the bundled
+binary. The existing
 OUT path copies the payload into a driver-owned transfer buffer before USB
 submission; a queued start is cancelled on detach. In contrast, the existing
-control-IN path gives the transfer the caller's buffer, and detach may orphan
-an active transfer before its deferred abort has finished. Any new control-IN
+control-IN path gives the transfer the caller's buffer, and detach can orphan
+an active transfer if its host controller does not complete abort immediately. Any new control-IN
 interface must also isolate the input buffer until completion or cancellation,
 not merely add a length field.
+
+The extended driver uses its own input buffer to keep a late transfer from
+writing into a released Bluetooth client buffer. This does not by itself prove
+that USBDriver's device and pipe objects survive an asynchronously completing
+host-controller abort: the recovered USBDriver `dev/usb/c/usbdi` stops its
+abort loop if the host does not dequeue a transfer, while `usb_subr` can then
+free the pipe and device during disconnect. The inspected DWC, EHCI and NHUSB
+XHCI source paths call their completion routine during abort, but other
+versions or controllers may differ. The host tests simulate client-buffer
+ownership; they do not prove controller DMA, pipe and device lifetimes on
+hardware. Those
+lifetimes must be qualified before distributing the extended driver.
 
 Device removal marks every outstanding ticket as an I/O failure and prevents
 new submissions. The module listens for `Service_DeviceDead` and matches its
@@ -184,8 +198,9 @@ request, pass its status-byte pointer in r3; r4 returns the actual byte count.
 Query before releasing the request. Pending, failed, released or foreign
 requests return an error. A zero-byte successful transfer is valid. Input data
 is copied to the client only on successful completion; a detached controller
-can finish cancelling against driver-owned storage without writing into the
-client's memory.
+uses driver-owned storage rather than the client's memory. Correct cancellation
+also depends on the host controller completing or safely draining transfers
+before USBDriver frees its device and pipe structures, as described above.
 
 The host suite exercises the control functions and the native transport
 against a fake USB provider, including older capability sets, short reads,

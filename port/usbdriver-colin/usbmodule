@@ -1877,7 +1877,7 @@ int detach_device (struct device* dev, int d)
     struct ugen_softc * udev = (struct ugen_softc*) dev;
 
     /* Cancel queued starts and detach active requests from this softc before
-     * the controller's deferred abort runs. */
+     * asking the controller to abort them. */
     async_control_abort_all(udev);
 
     if (udev->sc_devfs)
@@ -3795,9 +3795,9 @@ static void async_control_abort_all(struct ugen_softc *device)
         if (device->control[index].allocated &&
             device->control[index].xfer != NULL)
         {
-            /* Controller abort is deferred on RISC OS. Stop the later
-             * completion from referring to the DeviceFS softc, which is
-             * released by detach_device after this function returns. */
+            /* Do not let a late completion refer to this DeviceFS softc.
+             * The controller must also drain the transfer before the lower
+             * USB stack releases its pipe and device structures. */
             device->control[index].xfer->priv = NULL;
             device->control[index].xfer->callback =
                 async_control_orphan_complete;
