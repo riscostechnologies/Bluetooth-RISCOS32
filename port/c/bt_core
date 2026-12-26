@@ -2260,7 +2260,7 @@ static void configure(btc_core *core)
     core->state_since = core->now;
 }
 
-const uint8_t *(*btc_vendor_patch)(uint16_t, uint16_t, uint8_t, uint32_t *);
+const uint8_t *(*btc_vendor_patch)(uint8_t, uint16_t, uint16_t, uint8_t, uint32_t *);
 void (*btc_vendor_release)(void);
 
 static void boot_pump(btc_core *core)
@@ -2278,13 +2278,13 @@ static void boot_pump(btc_core *core)
     }
     {
         uint16_t revision, subversion;
-        uint8_t rom;
-        if (btv_hci_bootstrap_needs_patch(&core->boot, &revision, &subversion,
-                                          &rom))
+        uint8_t version, rom;
+        if (btv_hci_bootstrap_needs_patch(&core->boot, &version, &revision,
+                                          &subversion, &rom))
         {
             uint32_t bytes = 0;
             const uint8_t *patch = btc_vendor_patch != 0 ?
-                btc_vendor_patch(revision, subversion, rom, &bytes) : 0;
+                btc_vendor_patch(version, revision, subversion, rom, &bytes) : 0;
             btc_note("vendor chip, subversion|ROM", (uint32_t)subversion << 8 | rom);
             btc_note(patch != 0 ? "vendor patch, bytes" :
                                   "no vendor patch for it: going on without", bytes);

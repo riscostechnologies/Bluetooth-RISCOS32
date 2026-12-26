@@ -50,6 +50,7 @@ static void send_event(const uint8_t *event, unsigned int length)
 /* With this set the fake is a whole controller: the bring-up commands get
  * the replies of the right size (a BCM4345C0's, HCI 9), not a bare status. */
 static int full_controller;
+static int fake_realtek;
 
 static unsigned int boot_reply(uint16_t opcode, uint8_t *e)
 {
@@ -64,7 +65,11 @@ static unsigned int boot_reply(uint16_t opcode, uint8_t *e)
 	case 0x1003: n = 14; e[6] = 0xff; e[7] = 0xfe; e[8] = 0x8f; e[9] = 0xfe;
 	             e[10] = 0xd8; e[11] = 0x3f; e[12] = 0x5b; e[13] = 0x87; break;
 	case 0x1001: n = 14; e[6] = 9; e[7] = 0x7e; e[8] = 0x01; e[9] = 9;
-	             e[10] = 0x31; e[11] = 0x01; e[12] = 0x19; e[13] = 0x61; break;
+	             e[10] = 0x31; e[11] = 0x01; e[12] = 0x19; e[13] = 0x61;
+	             if (fake_realtek) { e[6] = 6; e[7] = 10; e[8] = 0;
+	                 e[10] = 0x5d; e[11] = 0; e[12] = 0x61; e[13] = 0x87; }
+	             break;
+	case 0xfc6d: n = 7; e[6] = 2; break;
 	case 0x1002: n = 70; break;
 	case 0x2002: n = 9; e[6] = 0xfb; e[7] = 0x00; e[8] = 8; break;  /* LE buffer */
 	default: break;
@@ -186,6 +191,9 @@ int btv_host_bridge_cancel(uint32_t ticket, uint32_t *windows_error)
 
 /* What rides on the links is not under test. */
 static char adapter_hci_note[96], adapter_revision_note[96];
+static uint8_t patch_hci_version, patch_rom;
+static uint16_t patch_revision, patch_lmp;
+static unsigned int patch_calls;
 void btv_host_bridge_note(const char *a, const char *b)
 {
 	(void)a;
@@ -195,10 +203,11 @@ void btv_host_bridge_note(const char *a, const char *b)
 		snprintf(adapter_revision_note, sizeof adapter_revision_note, "%s", b);
 }
 
-static const uint8_t *no_vendor_patch(uint16_t revision, uint16_t subversion,
+static const uint8_t *no_vendor_patch(uint8_t version, uint16_t revision, uint16_t subversion,
 				      uint8_t rom, uint32_t *bytes)
 {
-	(void)revision; (void)subversion; (void)rom;
+	patch_hci_version = version; patch_revision = revision;
+	patch_lmp = subversion; patch_rom = rom; ++patch_calls;
 	*bytes = 0;
 	return NULL;
 }
@@ -1484,6 +1493,17 @@ static void adapter_identification(void)
 	CHECK("a non-Realtek adapter still reaches Ready", core.state == BTC_READY);
 	CHECK("report records HCI version and manufacturer", strstr(adapter_hci_note, "00090131") != NULL);
 	CHECK("report records HCI revision and LMP subversion", strstr(adapter_revision_note, "017e6119") != NULL);
+	memset(sent, 0, sizeof sent);
+	sent_count = queue_head = queue_tail = 0;
+	patch_calls = 0;
+	fake_realtek = 1;
+	CHECK("a Realtek controller starts probing", btc_start(&core, (struct btc_profiles *)profiles_storage,
+	                                                         &completion, clock_ms));
+	for (i = 0; i < 300 && core.state != BTC_READY && core.state != BTC_FAILED; ++i) pump(1);
+	CHECK("complete Realtek identity reaches patch provider", patch_calls == 1 && patch_hci_version == 6 &&
+	      patch_revision == 10 && patch_lmp == 0x8761 && patch_rom == 2);
+	CHECK("a missing optional patch still allows normal boot", core.state == BTC_READY);
+	fake_realtek = 0;
 	btc_vendor_patch = NULL;
 	full_controller = 0;
 }

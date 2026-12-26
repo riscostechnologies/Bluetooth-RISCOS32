@@ -58,10 +58,12 @@ notices are retained in those files.
 
 ## Realtek Bluetooth firmware (Realtek redistribution licence)
 
-`desktop/firmware/rtl8761bu_fw,ffd` and `rtl8761bu_config,ffd` are
-Realtek's RTL8761B patch files, unmodified, from the linux-firmware
-repository (`rtl_bt/`). Copyright (c) 2010 Realtek Semiconductor
-Corporation; redistributable in binary form under the terms in
+The firmware and config files named `rtl8761bu_*`, `rtl8761a_*`,
+`rtl8723b_*`, `rtl8723d_*`, `rtl8821a_*`, `rtl8821c_*` and `rtl8822b_*`
+under `desktop/firmware/` are unmodified Realtek patch files from the
+linux-firmware repository (`rtl_bt/`). Config aliases are included as
+copies of their original target files. Copyright (c) 2010 Realtek
+Semiconductor Corporation; redistributable in binary form under the terms in
 `desktop/firmware/Licence`, which ship with them. They are not covered by
 `LICENSE`.
 
@@ -72,6 +74,7 @@ source tree and are not covered by `LICENSE`. Put them in `desktop/modules/`
 before building the package (see README):
 
 - `SharedULib,ffa` - SharedUnixLibrary 1.16, from GCCSDK / UnixLib.
-- `USBDriver,ffa` - RISC OS Open USBDriver 1.35 (Raspberry Pi only).
+- `USBDriver,ffa` - RISC OS Open USBDriver 1.35 (Raspberry Pi and, on
+  request, compatible systems such as Titanium).
 - `DWCDriver,ffa` - RISC OS Open DWCDriver, 0.40 with the CM4 changes
   (Raspberry Pi only).

@@ -108,10 +108,12 @@ int btv_hci_bootstrap_vendor_probe(btv_hci_bootstrap *boot)
 }
 
 int btv_hci_bootstrap_needs_patch(const btv_hci_bootstrap *boot,
+                                  uint8_t *hci_version,
                                   uint16_t *hci_revision,
                                   uint16_t *lmp_subversion, uint8_t *rom)
 {
     if (boot->vendor != BTV_VENDOR_NEED_PATCH) return 0;
+    *hci_version = boot->vendor_hci_version;
     *hci_revision = boot->hci_revision;
     *lmp_subversion = boot->lmp_subversion;
     *rom = boot->rom_version;
@@ -199,6 +201,7 @@ static int vendor_event(btv_hci_bootstrap *boot, const uint8_t *packet,
             boot->vendor = BTV_VENDOR_NONE;
             return 1;
         }
+        boot->vendor_hci_version = packet[6];
         boot->hci_revision = read16(packet + 7);
         boot->manufacturer = read16(packet + 10);
         boot->lmp_subversion = read16(packet + 12);

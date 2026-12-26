@@ -13,6 +13,8 @@ What you need
   drivers in the package are left alone.
   A USB Bluetooth adapter: CSR8510 (TP-Link UB400) or Realtek RTL8761B
   (TP-Link UB4A, UB500). The Realtek firmware is included.
+  Other Realtek USB chips have experimental firmware support: RTL8761A,
+  RTL8723B/D, RTL8821A/C and RTL8822B. These need hardware testing.
   Pi 4, Pi 400 and CM4 machines can use their built-in Bluetooth radio.
   It needs the proprietary BCM4345C0 patch at
   !Bluetooth.Firmware.BCM4345C0; this installer does not include that file.

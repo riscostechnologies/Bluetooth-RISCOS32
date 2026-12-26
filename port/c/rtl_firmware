@@ -20,14 +20,38 @@ static uint32_t get32(const uint8_t *p)
            ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
 }
 
-const char *btv_rtl_firmware_name(uint16_t hci_revision, uint16_t lmp_subversion,
-                                  uint8_t *project)
+const char *btv_rtl_firmware_name(uint8_t hci_version, uint16_t hci_revision,
+                                  uint16_t lmp_subversion, uint8_t *project,
+                                  int *required_config)
 {
-    /* RTL8761B over USB: LMP subversion 0x8761, HCI revision 0x000b. */
-    if (lmp_subversion == 0x8761u && hci_revision == 0x000bu)
+    /* USB controllers using the v1 epatch format.  A zero version preserves
+     * the existing RTL8761BU match for boards already supported by 1.06.
+     * Other entries require the complete HCI identity to match. */
+    static const struct
     {
-        *project = 14;
-        return "rtl8761bu_fw";
+        uint16_t lmp, revision;
+        uint8_t hci, project, config;
+        const char *firmware;
+    } devices[] = {
+        { 0x8761u, 0x000bu, 0,    14, 0, "rtl8761bu_fw" },
+        { 0x8761u, 0x000au, 0x06,  3, 0, "rtl8761a_fw" },
+        { 0x8723u, 0x000bu, 0x06,  1, 0, "rtl8723b_fw" },
+        { 0x8723u, 0x000du, 0x08,  9, 1, "rtl8723d_fw" },
+        { 0x8821u, 0x000au, 0x06,  2, 0, "rtl8821a_fw" },
+        { 0x8821u, 0x000cu, 0x08, 10, 0, "rtl8821c_fw" },
+        { 0x8822u, 0x000bu, 0x07,  8, 1, "rtl8822b_fw" }
+    };
+    unsigned int i;
+    if (project == NULL || required_config == NULL) return NULL;
+    for (i = 0; i < sizeof(devices) / sizeof(devices[0]); ++i)
+    {
+        if (devices[i].lmp != lmp_subversion ||
+            devices[i].revision != hci_revision ||
+            (devices[i].hci != 0 && devices[i].hci != hci_version))
+            continue;
+        *project = devices[i].project;
+        *required_config = devices[i].config;
+        return devices[i].firmware;
     }
     return NULL;
 }
@@ -44,7 +68,8 @@ int btv_rtl_build_patch(const uint8_t *fw, size_t fw_bytes,
     int found_project = -1;
     uint32_t length = 0, offset = 0;
     /* Header: signature 8, firmware version 4, section count 2. */
-    if (fw == NULL || fw_bytes < 14u + 4u + 3u) return -1;
+    if (fw == NULL || out == NULL || patch_bytes == NULL ||
+        (cfg == NULL && cfg_bytes != 0) || fw_bytes < 14u + 4u + 3u) return -1;
     if (memcmp(fw, signature, 8) != 0) return -2;
     if (memcmp(fw + fw_bytes - 4, extension, 4) != 0) return -3;
     /* The extension, read backwards from its signature: opcode, length,
@@ -73,7 +98,7 @@ int btv_rtl_build_patch(const uint8_t *fw, size_t fw_bytes,
         }
     if (i == count || length < 4 || offset > fw_bytes || length > fw_bytes - offset)
         return -7;
-    if (out_bytes < length + cfg_bytes) return -8;
+    if (length > out_bytes || cfg_bytes > out_bytes - length) return -8;
     memcpy(out, fw + offset, length);
     memcpy(out + length - 4, fw + 8, 4);          /* the firmware version */
     if (cfg != NULL && cfg_bytes != 0) memcpy(out + length, cfg, cfg_bytes);

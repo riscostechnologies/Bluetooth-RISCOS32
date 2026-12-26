@@ -32,7 +32,7 @@ typedef struct btv_hci_bootstrap
     uint8_t skip_extended;
     uint32_t started, changed;
     /* Vendor start-up, before Reset (BTV_VENDOR_*): Realtek patch download. */
-    uint8_t vendor, rom_version, download_index, download_last;
+    uint8_t vendor, rom_version, download_index, download_last, vendor_hci_version;
     uint16_t manufacturer, hci_revision, lmp_subversion;
     const uint8_t *patch;
     uint32_t patch_bytes, patch_sent, patch_chunk;
@@ -52,6 +52,7 @@ enum btv_boot_vendor
 int btv_hci_bootstrap_vendor_probe(btv_hci_bootstrap *boot);
 /* 1 while the owner must supply the patch (Realtek), with the details. */
 int btv_hci_bootstrap_needs_patch(const btv_hci_bootstrap *boot,
+                                  uint8_t *hci_version,
                                   uint16_t *hci_revision,
                                   uint16_t *lmp_subversion, uint8_t *rom);
 /* The patch, which must stay valid until the bootstrap leaves the vendor

@@ -16,12 +16,14 @@
 #define BTV_RTL_MANUFACTURER 0x005Du   /* Realtek, in Read Local Version */
 #define BTV_RTL_FRAGMENT 252u          /* bytes per Download command */
 
-/* Which file a controller needs, from Read Local Version's HCI revision
- * and LMP subversion; NULL when it is not a Realtek part this knows. The
+/* Which USB file a controller needs, from Read Local Version's HCI version,
+ * revision and LMP subversion; NULL when it is not a part this knows. The
  * name is the leaf of the patch file; the config file is the same leaf
- * with "_config" in place of "_fw". project is the ID the file must carry. */
-const char *btv_rtl_firmware_name(uint16_t hci_revision, uint16_t lmp_subversion,
-                                  uint8_t *project);
+ * with "_config" in place of "_fw". Project is the ID the file must carry;
+ * required_config indicates that the matching config file must be present. */
+const char *btv_rtl_firmware_name(uint8_t hci_version, uint16_t hci_revision,
+                                  uint16_t lmp_subversion, uint8_t *project,
+                                  int *required_config);
 
 /* 0 and *patch_bytes set on success; negative when the file is not one the
  * chip can take (bad signature, wrong project, no section for this ROM

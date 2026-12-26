@@ -335,6 +335,11 @@ int btv_host_bridge_present(void)
     return selected_backend == BRIDGE_HOST;
 }
 
+int btv_host_bridge_is_usb(void)
+{
+    return selected_backend == BRIDGE_NATIVE || selected_backend == BRIDGE_HOST;
+}
+
 uint32_t btv_host_bridge_voice_state(void)
 {
     return (native_backend.sco_in_handle != 0 ? 1u : 0u) |

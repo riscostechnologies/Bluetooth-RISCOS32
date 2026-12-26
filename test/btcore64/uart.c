@@ -4,10 +4,13 @@
  * framing, the 16550 divisor, Broadcom's baud command and the .hcd patch
  * file reader. */
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include "check.h"
 #include "btuartcalc.h"
 #include "usb_service.h"
+#include "rtl_firmware.h"
+#include "hci_bootstrap.h"
 
 static int feed(struct h4_rx *p, const uint8_t *d, size_t n)
 {
@@ -15,6 +18,150 @@ static int feed(struct h4_rx *p, const uint8_t *d, size_t n)
     int packets = 0;
     for (i = 0; i < n; ++i) packets += h4_rx_byte(p, d[i]);
     return packets;
+}
+
+static uint8_t *read_fixture(const char *leaf, size_t *bytes)
+{
+    char path[160];
+    FILE *file;
+    long length;
+    uint8_t *data;
+    snprintf(path, sizeof path, "../../desktop/firmware/%s,ffd", leaf);
+    file = fopen(path, "rb");
+    if (file == NULL) return NULL;
+    if (fseek(file, 0, SEEK_END) != 0 || (length = ftell(file)) < 0 ||
+        fseek(file, 0, SEEK_SET) != 0) { fclose(file); return NULL; }
+    data = malloc((size_t)length + 1u);
+    if (data == NULL || fread(data, 1, (size_t)length, file) != (size_t)length)
+    { free(data); fclose(file); return NULL; }
+    fclose(file);
+    *bytes = (size_t)length;
+    return data;
+}
+
+static void realtek_checks(void)
+{
+    static const struct {
+        uint8_t version, project, config_required;
+        uint16_t revision, lmp;
+        const char *fw, *config;
+    } cases[] = {
+        { 10, 14, 0, 0x000b, 0x8761, "rtl8761bu_fw", "rtl8761bu_config" },
+        {  6,  3, 0, 0x000a, 0x8761, "rtl8761a_fw",  "rtl8761a_config" },
+        {  6,  1, 0, 0x000b, 0x8723, "rtl8723b_fw",  "rtl8723b_config" },
+        {  8,  9, 1, 0x000d, 0x8723, "rtl8723d_fw",  "rtl8723d_config" },
+        {  6,  2, 0, 0x000a, 0x8821, "rtl8821a_fw",  "rtl8821a_config" },
+        {  8, 10, 0, 0x000c, 0x8821, "rtl8821c_fw",  "rtl8821c_config" },
+        {  7,  8, 1, 0x000b, 0x8822, "rtl8822b_fw",  "rtl8822b_config" }
+    };
+    unsigned int i;
+    for (i = 0; i < sizeof cases / sizeof cases[0]; ++i)
+    {
+        uint8_t project = 0, *fw, *cfg, *out;
+        int required = -1, matched = 0;
+        size_t fw_bytes = 0, cfg_bytes = 0, patch_bytes = 0, j, count;
+        const char *leaf = btv_rtl_firmware_name(cases[i].version, cases[i].revision,
+                                                  cases[i].lmp, &project, &required);
+        CHECK("Realtek USB identity selects the correct firmware",
+              leaf != NULL && strcmp(leaf, cases[i].fw) == 0 &&
+              project == cases[i].project && required == cases[i].config_required);
+        if (i != 0)
+            CHECK("wrong HCI version does not select this firmware",
+                  btv_rtl_firmware_name((uint8_t)(cases[i].version + 1), cases[i].revision,
+                                        cases[i].lmp, &project, &required) == NULL);
+        fw = read_fixture(cases[i].fw, &fw_bytes);
+        cfg = read_fixture(cases[i].config, &cfg_bytes);
+        CHECK("included firmware and config can be read", fw != NULL && cfg != NULL);
+        if (fw == NULL || cfg == NULL || fw_bytes < 14u) { free(fw); free(cfg); continue; }
+        out = malloc(fw_bytes + cfg_bytes + 4u);
+        CHECK("firmware output buffer allocated", out != NULL);
+        if (out == NULL) { free(fw); free(cfg); continue; }
+        count = (size_t)fw[12] | ((size_t)fw[13] << 8);
+        CHECK("firmware chip table is bounded", count != 0 && 14u + 8u * count <= fw_bytes);
+        if (count != 0 && 14u + 8u * count <= fw_bytes)
+            for (j = 0; j < count; ++j)
+            {
+                unsigned int chip = fw[14 + 2 * j] | (unsigned int)fw[15 + 2 * j] << 8;
+                size_t length = fw[14 + 2 * count + 2 * j] |
+                                (size_t)fw[15 + 2 * count + 2 * j] << 8;
+                size_t p = 14 + 4 * count + 4 * j;
+                size_t offset = (size_t)fw[p] | (size_t)fw[p + 1] << 8 |
+                                (size_t)fw[p + 2] << 16 | (size_t)fw[p + 3] << 24;
+                if (chip == 0 || chip > 256 || length < 4 || offset > fw_bytes ||
+                    length > fw_bytes - offset) continue;
+                CHECK("ROM-specific patch is constructed", btv_rtl_build_patch(fw, fw_bytes, cfg, cfg_bytes,
+                      (uint8_t)(chip - 1u), cases[i].project, out, fw_bytes + cfg_bytes + 4u, &patch_bytes) == 0);
+                CHECK("patch payload, version and config are intact", patch_bytes == length + cfg_bytes &&
+                      memcmp(out, fw + offset, length - 4u) == 0 &&
+                      memcmp(out + length - 4u, fw + 8, 4) == 0 &&
+                      memcmp(out + length, cfg, cfg_bytes) == 0);
+                ++matched;
+            }
+        CHECK("at least one ROM revision in fixture", matched != 0);
+        CHECK("wrong firmware project is rejected", btv_rtl_build_patch(fw, fw_bytes, cfg, cfg_bytes, 0,
+              (uint8_t)(cases[i].project + 1), out, fw_bytes + cfg_bytes + 4u, &patch_bytes) == -5);
+        if (i == 0 && matched != 0)
+        {
+            unsigned int chip = fw[14] | (unsigned int)fw[15] << 8;
+            size_t sentinel = 12345u;
+            CHECK("missing config storage is rejected", btv_rtl_build_patch(fw, fw_bytes, NULL, 1,
+                  (uint8_t)(chip - 1u), cases[i].project, out, fw_bytes + cfg_bytes, &sentinel) == -1 &&
+                  sentinel == 12345u);
+            CHECK("oversized config cannot overflow output check", btv_rtl_build_patch(fw, fw_bytes, cfg,
+                  (size_t)-1, (uint8_t)(chip - 1u), cases[i].project, out, fw_bytes + cfg_bytes, &sentinel) == -8 &&
+                  sentinel == 12345u);
+            CHECK("missing output is rejected", btv_rtl_build_patch(fw, fw_bytes, cfg, cfg_bytes,
+                  (uint8_t)(chip - 1u), cases[i].project, NULL, fw_bytes + cfg_bytes, &sentinel) == -1);
+        }
+        free(out); free(cfg); free(fw);
+    }
+}
+
+static void realtek_fragments(size_t patch_size)
+{
+    static const uint8_t version[] = { 0x0e, 12, 1, 0x01, 0x10, 0,
+                                       6, 0x0a, 0, 6, 0x5d, 0, 0x61, 0x87 };
+    static const uint8_t rom_reply[] = { 0x0e, 5, 1, 0x6d, 0xfc, 0, 2 };
+    uint8_t done[] = { 0x0e, 5, 1, 0x20, 0xfc, 0, 0 };
+    btv_hci_bootstrap boot;
+    uint8_t command[260], hci, rom, *patch;
+    uint16_t rev, sub;
+    size_t i, at = 0, fragments = patch_size / 252u + 1u, n;
+    uint32_t now = 1;
+    patch = malloc(patch_size + 1u);
+    CHECK("fragment test buffer allocated", patch != NULL);
+    if (patch == NULL) return;
+    for (i = 0; i < patch_size; ++i) patch[i] = (uint8_t)(i * 17u);
+    btv_hci_bootstrap_start(&boot, now, 0);
+    CHECK("vendor probing starts", btv_hci_bootstrap_vendor_probe(&boot));
+    CHECK("version command sent", btv_hci_bootstrap_command(&boot, command, sizeof command) == 3 &&
+          command[0] == 1 && command[1] == 0x10 && btv_hci_bootstrap_sent(&boot, ++now));
+    CHECK("version accepted", btv_hci_bootstrap_event(&boot, version, sizeof version, ++now) == 1);
+    CHECK("ROM command sent", btv_hci_bootstrap_command(&boot, command, sizeof command) == 3 &&
+          command[0] == 0x6d && command[1] == 0xfc && btv_hci_bootstrap_sent(&boot, ++now));
+    CHECK("ROM reply accepted", btv_hci_bootstrap_event(&boot, rom_reply, sizeof rom_reply, ++now) == 1);
+    CHECK("identity reaches firmware provider", btv_hci_bootstrap_needs_patch(&boot, &hci, &rev, &sub, &rom) &&
+          hci == 6 && rev == 0x000a && sub == 0x8761 && rom == 2);
+    btv_hci_bootstrap_patch(&boot, patch, (uint32_t)patch_size);
+    for (i = 0; i < fragments; ++i)
+    {
+        size_t part = i + 1 == fragments ? patch_size % 252u : 252u;
+        uint8_t index = (uint8_t)(i < 128u ? i : ((i - 1u) % 127u) + 1u);
+        if (i + 1 == fragments) index |= 0x80u;
+        n = btv_hci_bootstrap_command(&boot, command, sizeof command);
+        if (n != part + 4u || command[0] != 0x20 || command[1] != 0xfc ||
+            command[2] != part + 1u || command[3] != index ||
+            memcmp(command + 4, patch + at, part) != 0 ||
+            !btv_hci_bootstrap_sent(&boot, ++now)) break;
+        done[6] = index;
+        if (btv_hci_bootstrap_event(&boot, done, sizeof done, ++now) != 1) break;
+        at += part;
+    }
+    CHECK("all firmware fragments have correct index and bytes", i == fragments && at == patch_size);
+    CHECK("controller proceeds to reset after download", boot.vendor == BTV_VENDOR_NONE &&
+          btv_hci_bootstrap_command(&boot, command, sizeof command) == 3 &&
+          command[0] == 3 && command[1] == 0x0c);
+    free(patch);
 }
 
 /* Service_USB records for a conventional HCI interface, optionally with
@@ -160,5 +307,8 @@ int main(void)
     at = 0;
     CHECK("a record running past the end", !hcd_next(hcd, 5, &at, &op, &pp, &pl));
     usb_checks();
-    return check_summary("uart and usb");
+    realtek_checks();
+    realtek_fragments(252u);
+    realtek_fragments(252u * 130u + 7u);
+    return check_summary("uart, usb and firmware");
 }

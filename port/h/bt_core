@@ -354,7 +354,8 @@ typedef struct btc_core
  * Read Local Version and ROM version, returns the patch to download, or
  * NULL when none is wanted or none could be had; the memory stays valid
  * until btc_vendor_release is called. */
-extern const uint8_t *(*btc_vendor_patch)(uint16_t hci_revision,
+extern const uint8_t *(*btc_vendor_patch)(uint8_t hci_version,
+                                          uint16_t hci_revision,
                                           uint16_t lmp_subversion,
                                           uint8_t rom_version,
                                           uint32_t *bytes);
