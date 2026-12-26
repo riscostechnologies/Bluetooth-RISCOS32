@@ -220,6 +220,13 @@ static const uint8_t *no_vendor_patch(uint8_t version, uint16_t revision, uint16
 	*bytes = 0;
 	return NULL;
 }
+static const uint8_t *failed_vendor_patch(uint8_t version, uint16_t revision, uint16_t subversion,
+				          uint8_t rom, uint8_t security_id, uint32_t *bytes)
+{
+	(void)no_vendor_patch(version, revision, subversion, rom, security_id, bytes);
+	*bytes = UINT32_MAX;
+	return NULL;
+}
 static int v2_needs_security(uint8_t version, uint16_t revision, uint16_t subversion)
 { return version == 11 && revision == 11 && subversion == 0x8852; }
 static int modern_requires_rom(uint8_t version, uint16_t revision, uint16_t subversion)
@@ -1557,6 +1564,16 @@ static void adapter_identification(void)
 	CHECK("older Realtek parts retain ROM-zero fallback",
 	      core.state == BTC_READY && patch_calls == 1 && patch_rom == 0);
 	fake_rom_failure = 0;
+	memset(sent, 0, sizeof sent);
+	sent_count = queue_head = queue_tail = 0;
+	patch_calls = 0;
+	btc_vendor_patch = failed_vendor_patch;
+	CHECK("a recognised controller starts before firmware preparation fails",
+	      btc_start(&core, (struct btc_profiles *)profiles_storage, &completion, clock_ms));
+	for (i = 0; i < 300 && core.state != BTC_READY && core.state != BTC_FAILED; ++i) pump(1);
+	CHECK("missing required firmware fails without issuing Reset",
+	      core.state == BTC_FAILED && core.error == (0x0400u | BTV_BOOT_FIRMWARE_ERROR) &&
+	      patch_calls == 1 && sent_count == 2 && opcode_of(1) == 0xfc6d);
 	fake_realtek = 0;
 	fake_realtek_v2 = 0;
 	btc_vendor_needs_security = NULL;

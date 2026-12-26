@@ -2301,6 +2301,12 @@ static void boot_pump(btc_core *core)
             btc_note("vendor chip, subversion|ROM", (uint32_t)subversion << 8 | rom);
             if (core->boot.security_checked)
                 btc_note("vendor firmware selector", core->boot.security_id);
+            if (patch == 0 && bytes == UINT32_MAX)
+            {
+                btc_note("required vendor firmware could not be prepared", 0);
+                btv_hci_bootstrap_firmware_error(&core->boot);
+                return;
+            }
             btc_note(patch != 0 ? "vendor patch, bytes" :
                                   "no vendor patch for it: going on without", bytes);
             btv_hci_bootstrap_patch(&core->boot, patch, bytes);

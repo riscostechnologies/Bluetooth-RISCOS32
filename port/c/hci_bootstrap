@@ -146,6 +146,12 @@ int btv_hci_bootstrap_read_security(btv_hci_bootstrap *boot)
     return 1;
 }
 
+void btv_hci_bootstrap_firmware_error(btv_hci_bootstrap *boot)
+{
+    if (boot->vendor == BTV_VENDOR_NEED_PATCH && !boot->awaiting)
+        (void)fail(boot, BTV_BOOT_FIRMWARE_ERROR, 0);
+}
+
 void btv_hci_bootstrap_patch(btv_hci_bootstrap *boot, const uint8_t *patch,
                              uint32_t bytes)
 {

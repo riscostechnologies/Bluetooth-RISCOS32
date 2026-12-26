@@ -195,9 +195,16 @@ static const uint8_t *make_vendor_patch(uint8_t hci_version,
         btv_host_bridge_note("vendor patch:", "none needed: the chip already runs its patch (a restart without a power cycle), or it is one this does not know");
         return NULL;
     }
+    /* This exact USB identity needs a patch. Distinguish failure to prepare
+     * it from an unknown or already-running controller. */
+    *bytes = UINT32_MAX;
     format = btv_rtl_firmware_format(hci_version, hci_revision, lmp_subversion);
     fw = read_firmware(leaf, &fw_bytes);
-    if (fw == NULL) return NULL;
+    if (fw == NULL)
+    {
+        btv_host_bridge_note("vendor patch:", "required firmware file is missing");
+        return NULL;
+    }
     /* "rtl8761bu_fw" -> "rtl8761bu_config" (optional). */
     snprintf(config_leaf, sizeof(config_leaf), "%.*s_config",
              (int)(strlen(leaf) - 3), leaf);

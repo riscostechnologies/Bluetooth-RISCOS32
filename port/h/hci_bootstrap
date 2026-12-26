@@ -13,7 +13,8 @@ enum btv_boot_stage
 enum btv_boot_error
 {
     BTV_BOOT_NO_ERROR, BTV_BOOT_TIMEOUT, BTV_BOOT_BAD_EVENT,
-    BTV_BOOT_CONTROLLER_ERROR, BTV_BOOT_TRANSPORT_ERROR, BTV_BOOT_HARDWARE_ERROR
+    BTV_BOOT_CONTROLLER_ERROR, BTV_BOOT_TRANSPORT_ERROR, BTV_BOOT_HARDWARE_ERROR,
+    BTV_BOOT_FIRMWARE_ERROR
 };
 typedef struct btv_controller_info
 {
@@ -61,6 +62,8 @@ int btv_hci_bootstrap_needs_patch(const btv_hci_bootstrap *boot,
 int btv_hci_bootstrap_require_rom(btv_hci_bootstrap *boot);
 /* Start the v2 selector query while waiting for a patch. */
 int btv_hci_bootstrap_read_security(btv_hci_bootstrap *boot);
+/* A known controller needs firmware, but it could not be prepared. */
+void btv_hci_bootstrap_firmware_error(btv_hci_bootstrap *boot);
 /* The patch, which must stay valid until the bootstrap leaves the vendor
  * stages; NULL (or no bytes) goes on to Reset without one. */
 void btv_hci_bootstrap_patch(btv_hci_bootstrap *boot, const uint8_t *patch,

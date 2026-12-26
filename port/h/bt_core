@@ -355,8 +355,9 @@ typedef struct btc_core
 /* Vendor patch provider, set once by the module (NULL in the host tests,
  * which leaves the bring-up as it always was). Given the controller's
  * Read Local Version and ROM version, returns the patch to download, or
- * NULL when none is wanted or none could be had; the memory stays valid
- * until btc_vendor_release is called. */
+ * NULL with zero bytes when none is wanted, or NULL with UINT32_MAX bytes
+ * when a known controller requires firmware that could not be prepared.
+ * The memory stays valid until btc_vendor_release is called. */
 extern const uint8_t *(*btc_vendor_patch)(uint8_t hci_version,
                                           uint16_t hci_revision,
                                           uint16_t lmp_subversion,
