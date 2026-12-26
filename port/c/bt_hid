@@ -403,8 +403,10 @@ static void deliver_pointer(btc_core *core, btp_hid *h, const btv_hid_event *e)
         link->flags |= BTC_DEV_HID | BTC_DEV_MOUSE;
         btc_note("HID: mouse announced to the desktop, link", h->link);
     }
-    btv_hid_riscos_mouse_event(&btp_hid_riscos, &h->pointer, e->buttons, e->dx,
-                               e->dy, e->wheel, e->pan);
+    btv_hid_riscos_mouse_event(&btp_hid_riscos, &h->pointer,
+                               btv_hid_mouse_merge_buttons(&h->pointer, e->report_id,
+                                                           e->buttons, e->button_mask),
+                               e->dx, e->dy, e->wheel, e->pan);
 }
 
 /* A report in report protocol: "A1 [id] data". */

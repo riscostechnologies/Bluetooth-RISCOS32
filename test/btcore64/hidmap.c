@@ -448,9 +448,77 @@ static void bitmap_keyboard(void)
 	      l.keys[0] == -(int)BTV_KEY_ShiftLeft - 1);
 }
 
+/* Input reports for one mouse are independent state, not snapshots of every
+ * button described by every other report ID. */
+static void split_pointer(void)
+{
+    btv_hid_map m; btv_hid_event e; btv_hid_mouse mouse;
+    struct log l; btv_hid_sink sink; uint8_t one=1,zero=0,move[]={10,0};
+    uint32_t buttons; unsigned i;
+    memset(&l,0,sizeof l);memset(&sink,0,sizeof sink);
+    sink.context=&l;sink.key=on_key;sink.pointer=on_pointer;sink.wheel=on_wheel;
+    parse(&m,split_mouse_map,sizeof split_mouse_map,1);btv_hid_mouse_init(&mouse);mouse.opt.accel=0;
+    CHECK("split pointer descriptor is usable",btv_hid_map_finish(&m));
+    CHECK("button report identifies its three button bits",
+          btv_hid_map_decode(&m,1,&one,1,&e) && e.buttons==1 && e.button_mask==7);
+    buttons=btv_hid_mouse_merge_buttons(&mouse,e.report_id,e.buttons,e.button_mask);
+    btv_hid_mouse_event(&mouse,buttons,e.dx,e.dy,e.wheel,e.pan,&sink);
+    CHECK("button press reaches the pointer sink",buttons==1 && l.count==1 && l.keys[0]==BTV_KEY_LeftMouse);
+    CHECK("movement report contains no button fields",
+          btv_hid_map_decode(&m,2,move,sizeof move,&e) && !e.button_mask && e.dx==10);
+    buttons=btv_hid_mouse_merge_buttons(&mouse,e.report_id,e.buttons,e.button_mask);
+    btv_hid_mouse_event(&mouse,buttons,e.dx,e.dy,e.wheel,e.pan,&sink);
+    CHECK("movement does not release a separately reported button",buttons==1 && l.count==1 && l.dx==10);
+    CHECK("truncated button report exposes no button bits",
+          btv_hid_map_decode(&m,1,NULL,0,&e) && e.button_mask==0);
+    buttons=btv_hid_mouse_merge_buttons(&mouse,e.report_id,e.buttons,e.button_mask);
+    btv_hid_mouse_event(&mouse,buttons,e.dx,e.dy,e.wheel,e.pan,&sink);
+    CHECK("truncated report cannot release a held button",buttons==1 && l.count==1);
+    CHECK("additional report describes buttons four and five",
+          btv_hid_map_decode(&m,3,&one,1,&e) && e.button_mask==0x18 && e.buttons==8);
+    buttons=btv_hid_mouse_merge_buttons(&mouse,e.report_id,e.buttons,e.button_mask);
+    btv_hid_mouse_event(&mouse,buttons,e.dx,e.dy,e.wheel,e.pan,&sink);
+    CHECK("button states from different IDs are combined",buttons==9 && l.extra==1);
+    CHECK("overlapping button report decodes",btv_hid_map_decode(&m,4,&one,1,&e));
+    (void)btv_hid_mouse_merge_buttons(&mouse,e.report_id,e.buttons,e.button_mask);
+    (void)btv_hid_map_decode(&m,1,&zero,1,&e);
+    buttons=btv_hid_mouse_merge_buttons(&mouse,e.report_id,e.buttons,e.button_mask);
+    btv_hid_mouse_event(&mouse,buttons,0,0,0,0,&sink);
+    CHECK("overlap keeps the button held until both reports release it",buttons==9 && l.count==1);
+    (void)btv_hid_map_decode(&m,4,&zero,1,&e);
+    buttons=btv_hid_mouse_merge_buttons(&mouse,e.report_id,e.buttons,e.button_mask);
+    btv_hid_mouse_event(&mouse,buttons,0,0,0,0,&sink);
+    CHECK("last release is reported once",buttons==8 && l.count==2 && l.keys[1]==-(int)BTV_KEY_LeftMouse-1);
+    btv_hid_mouse_release_all(&mouse,&sink);
+    CHECK("disconnect clears extra buttons and remembered reports",l.extra==0 &&
+          btv_hid_mouse_merge_buttons(&mouse,2,0,0)==0);
+    for(i=0;i<8;i++) (void)btv_hid_mouse_merge_buttons(&mouse,(uint8_t)i,1u<<i,1u<<i);
+    CHECK("report-slot overflow retains existing button state",
+          btv_hid_mouse_merge_buttons(&mouse,8,0,1)==255);
+    btv_hid_mouse_release_all(&mouse,&sink);
+    CHECK("disconnect resets mapped-button state",mouse.down_mapped==0 &&
+          btv_hid_mouse_merge_buttons(&mouse,1,0,0)==0);
+    parse(&m,mouse_map,sizeof mouse_map,22);
+    CHECK("partial multi-byte button report only updates available bits",
+          btv_hid_map_decode(&m,2,&one,1,&e) && e.button_mask==0xff && e.buttons==1);
+    {
+        uint8_t full[]={0,1}, partial[]={0}, released[]={0,0};
+        btv_hid_mouse_init(&mouse);
+        (void)btv_hid_map_decode(&m,2,full,sizeof full,&e);
+        CHECK("high button starts held",btv_hid_mouse_merge_buttons(&mouse,e.report_id,e.buttons,e.button_mask)==256);
+        (void)btv_hid_map_decode(&m,2,partial,sizeof partial,&e);
+        CHECK("short same-ID report preserves missing high buttons",
+              btv_hid_mouse_merge_buttons(&mouse,e.report_id,e.buttons,e.button_mask)==256);
+        (void)btv_hid_map_decode(&m,2,released,sizeof released,&e);
+        CHECK("complete same-ID report releases high button",
+              btv_hid_mouse_merge_buttons(&mouse,e.report_id,e.buttons,e.button_mask)==0);
+    }
+}
+
 int main(void)
 {
 	descriptor();
+	split_pointer();
 	realistic();
 	keyboard();
 	into_the_sink();

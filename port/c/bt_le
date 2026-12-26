@@ -1507,7 +1507,9 @@ static void report_notification(btc_core *core, btp_le *l, uint16_t handle,
                     link->flags |= BTC_DEV_HID | BTC_DEV_MOUSE;
                 }
                 btv_hid_riscos_mouse_event(&btp_hid_riscos, &l->pointer,
-                                           e.buttons, e.dx, e.dy, e.wheel, e.pan);
+                    btv_hid_mouse_merge_buttons(&l->pointer, e.report_id,
+                                                e.buttons, e.button_mask),
+                    e.dx, e.dy, e.wheel, e.pan);
             }
         }
         if (btv_hid_extras_wants(&l->extras, c->report_id) &&

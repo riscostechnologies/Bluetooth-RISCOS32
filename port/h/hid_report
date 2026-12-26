@@ -94,6 +94,7 @@ typedef struct btv_hid_event
     uint8_t key_bits[32];        /* all keyboard usages, indexed by usage */
     uint8_t report_id, has_modifiers, has_keys, key_error;
     uint32_t buttons;            /* bit n: button n+1 down */
+    uint32_t button_mask;        /* bits actually present in this report */
     int32_t dx, dy, wheel, pan;
 } btv_hid_event;
 

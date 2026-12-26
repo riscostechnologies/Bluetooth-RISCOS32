@@ -82,6 +82,20 @@ static void arithmetic(void)
 	rem = 5;
 	CHECK("unit 1 passes the count through and forgets any remainder",
 	      btv_hid_steps(3, 1, &rem) == 3 && rem == 0);
+    CHECK("extreme acceleration inputs remain bounded",
+          btv_hid_accel_q8(INT32_MIN)==512 && btv_hid_accel_q8(INT32_MAX)==512);
+    rem=0;
+    CHECK("extreme positive wheel converts without a long loop",
+          btv_hid_steps(INT32_MAX,2,&rem)==1073741823 && rem==1);
+    rem=0;
+    CHECK("extreme negative wheel converts safely",
+          btv_hid_steps(INT32_MIN,2,&rem)==-1073741824 && rem==0);
+    rem=0;
+    CHECK("unscaled negative wheel stays safely negatable",
+          btv_hid_steps(INT32_MIN,1,&rem)==-INT32_MAX);
+    rem=0;
+    CHECK("extreme scaling clamps without overflow",
+          btv_hid_scale(INT32_MIN,INT32_MAX,&rem)==-INT32_MAX && rem==0);
 }
 
 static void feel(void)
@@ -143,6 +157,17 @@ static void feel(void)
 	CHECK("a high-resolution wheel: two halves are one notch (away: -1)", l.dz == -1);
 }
 
+static void extreme_reports(void)
+{
+    btv_hid_mouse m; struct log l; btv_hid_sink sink;
+    btv_hid_mouse_init(&m);memset(&l,0,sizeof l);memset(&sink,0,sizeof sink);
+    sink.context=&l;sink.pointer=on_pointer;sink.wheel=on_wheel;
+    m.opt.scale_q8=INT32_MAX;m.opt.natural=1;
+    btv_hid_mouse_event(&m,0,INT32_MIN,INT32_MIN,INT32_MIN,INT32_MIN,&sink);
+    CHECK("extreme report is bounded and remains negatable",
+          l.moves==1 && l.dx==-INT32_MAX && l.dy==INT32_MAX && l.dz==-INT32_MAX && l.dw==-INT32_MAX);
+}
+
 static void buttons(void)
 {
 	btv_hid_mouse m;
@@ -190,6 +215,7 @@ int main(void)
 {
 	arithmetic();
 	feel();
+	extreme_reports();
 	buttons();
 	return check_summary("feel");
 }

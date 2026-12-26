@@ -265,7 +265,11 @@ static int32_t variable_number(const char *name, int32_t fallback)
         len >= sizeof buf)
         return fallback;
     for (i = 0; i < len && buf[i] >= '0' && buf[i] <= '9'; ++i)
-        v = v * 10 + (buf[i] - '0');
+    {
+        int32_t digit = buf[i] - '0';
+        if (v > (INT32_MAX - digit) / 10) return fallback;
+        v = v * 10 + digit;
+    }
     return i == 0 ? fallback : v;
 }
 
@@ -280,8 +284,10 @@ static void load_options(btv_hid_riscos *r, btv_hid_mouse *m)
 {
     m->flags |= MOUSE_OPTIONS_LOADED;
     m->options_epoch = r->options_epoch;
-    m->opt.scale_q8 = variable_number("Bluetooth$MouseScale", 100) * 256 / 100;
-    if (m->opt.scale_q8 < 16) m->opt.scale_q8 = 16;
+    {
+        int64_t scale = (int64_t)variable_number("Bluetooth$MouseScale", 100) * 256 / 100;
+        m->opt.scale_q8 = scale < 16 ? 16 : scale > INT32_MAX ? INT32_MAX : (int32_t)scale;
+    }
     m->opt.accel = variable_number("Bluetooth$MouseAccel", 1) != 0;
     m->opt.natural = variable_number("Bluetooth$MouseNatural", 0) != 0;
     m->opt.hscroll = variable_number("Bluetooth$MouseHScroll", 1) != 0;

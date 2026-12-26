@@ -206,6 +206,8 @@ typedef struct btv_hid_mouse
     int32_t rem_x, rem_y, rem_wheel, rem_pan;   /* what has not been sent */
     uint32_t down_mapped;                       /* mapped buttons held */
     uint32_t options_epoch;  /* which reading of the variables `opt` holds */
+    /* Independent button state for each report ID, as with keyboard reports. */
+    struct { uint8_t used, id; uint32_t buttons; } reports[8];
 } btv_hid_mouse;
 
 /* The gain (256 = 1.0) for a report of this size: 1.0 up to 3 counts, rising
@@ -257,6 +259,10 @@ void btv_hid_mouse_report(btv_hid_mouse *m, const uint8_t *report,
 void btv_hid_mouse_event(btv_hid_mouse *m, uint32_t buttons, int32_t dx,
                          int32_t dy, int32_t wheel, int32_t pan,
                          const btv_hid_sink *sink);
+/* Merge only the button bits present in this report, keeping the state of
+ * other report IDs and of fields absent from a truncated report. */
+uint32_t btv_hid_mouse_merge_buttons(btv_hid_mouse *m, uint8_t report_id,
+                                     uint32_t buttons, uint32_t present);
 /* Button up for everything held (disconnect). */
 void btv_hid_mouse_release_all(btv_hid_mouse *m, const btv_hid_sink *sink);
 

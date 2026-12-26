@@ -247,33 +247,44 @@ void btv_hid_mouse_init(btv_hid_mouse *m)
     m->opt.wheel_unit = 1;
 }
 
+/* Keep the negative endpoint negatable for the RISC OS Y/wheel convention. */
+static int32_t mouse_clamp(int64_t value)
+{
+    if (value > INT32_MAX) return INT32_MAX;
+    if (value < -(int64_t)INT32_MAX) return -INT32_MAX;
+    return (int32_t)value;
+}
+
 int32_t btv_hid_accel_q8(int32_t counts)
 {
-    int32_t a = counts < 0 ? -counts : counts, extra;
-    if (a <= 3) return 256;
-    extra = (a - 3) * 16;
-    return 256 + (extra > 256 ? 256 : extra);
+    int32_t a;
+    if (counts >= 19 || counts <= -19) return 512;
+    a = counts < 0 ? -counts : counts;
+    return a <= 3 ? 256 : 256 + (a - 3) * 16;
 }
 
 int32_t btv_hid_scale(int32_t d, int32_t gain_q8, int32_t *rem)
 {
-    int32_t v = d * gain_q8 + *rem, out;
-    out = v >= 0 ? (v >> 8) : -((-v) >> 8);
-    *rem = v - out * 256;
+    int64_t value = (int64_t)d * gain_q8 + *rem;
+    int64_t whole = value / 256;
+    int32_t out = mouse_clamp(whole);
+    *rem = whole == out ? (int32_t)(value - whole * 256) : 0;
     return out;
 }
 
 int32_t btv_hid_steps(int32_t counts, int32_t unit, int32_t *rem)
 {
-    int32_t v = counts + *rem, out = 0;
+    int64_t value, whole;
+    int32_t out;
     if (unit <= 1)
     {
         *rem = 0;
-        return counts;
+        return mouse_clamp(counts);
     }
-    while (v >= unit) { v -= unit; ++out; }
-    while (v <= -unit) { v += unit; --out; }
-    *rem = v;
+    value = (int64_t)counts + *rem;
+    whole = value / unit;
+    out = mouse_clamp(whole);
+    *rem = whole == out ? (int32_t)(value - whole * unit) : 0;
     return out;
 }
 
@@ -320,8 +331,8 @@ void btv_hid_mouse_event(btv_hid_mouse *m, uint32_t buttons, int32_t dx,
     int32_t gain = m->opt.scale_q8, mx, my, sx, sy;
     if (m->opt.accel)
     {
-        int32_t ax = dx < 0 ? -dx : dx, ay = dy < 0 ? -dy : dy;
-        gain = (gain * btv_hid_accel_q8(ax > ay ? ax : ay)) >> 8;
+        int32_t ax = btv_hid_accel_q8(dx), ay = btv_hid_accel_q8(dy);
+        gain = mouse_clamp(((int64_t)gain * (ax > ay ? ax : ay)) / 256);
     }
     {
         /* Extra buttons that start an application: on the press only, and
@@ -360,9 +371,37 @@ void btv_hid_mouse_report(btv_hid_mouse *m, const uint8_t *report,
     mouse_raw(m, report[0], dx, dy, dz, dw, sink);
 }
 
+uint32_t btv_hid_mouse_merge_buttons(btv_hid_mouse *m, uint8_t report_id,
+                                     uint32_t buttons, uint32_t present)
+{
+    uint32_t combined = 0;
+    unsigned int slot, i;
+    if (present != 0)
+    {
+        for (slot = 0; slot < 8u; ++slot)
+            if (m->reports[slot].used && m->reports[slot].id == report_id) break;
+        if (slot == 8u)
+            for (slot = 0; slot < 8u; ++slot)
+                if (!m->reports[slot].used) break;
+        /* Never discard another report's held buttons on overflow. */
+        if (slot < 8u)
+        {
+            m->reports[slot].used = 1;
+            m->reports[slot].id = report_id;
+            m->reports[slot].buttons = (m->reports[slot].buttons & ~present) |
+                                       (buttons & present);
+        }
+    }
+    for (i = 0; i < 8u; ++i)
+        if (m->reports[i].used) combined |= m->reports[i].buttons;
+    return combined;
+}
+
 void btv_hid_mouse_release_all(btv_hid_mouse *m, const btv_hid_sink *sink)
 {
     buttons_changed(m, 0, 0, 0, sink);
+    m->down_mapped = 0;
+    memset(m->reports, 0, sizeof(m->reports));
 }
 
 unsigned int btv_hid_classic_input(const uint8_t *frame, size_t bytes,

@@ -1,4 +1,13 @@
-# BluetoothVoice changes, 0.26 to 0.35
+# BluetoothVoice changes
+
+## Development build 1.24 (26 Dec 2026)
+
+* Report-mode mice retain button state across separate report IDs and preserve
+  button bits missing from a short report, for both classic and Low Energy HID.
+* Wheel conversion uses bounded arithmetic; extreme mouse values and oversized
+  option variables no longer overflow the mouse processing arithmetic.
+* These changes have host and sanitizer tests, but have not been verified on
+  physical RISC OS hardware. The experimental MediaTek driver remains separate.
 
 ## Desktop app 0.44 (15 Oct 2026)
 

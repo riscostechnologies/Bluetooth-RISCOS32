@@ -32,6 +32,7 @@
 #include "check.h"
 #include "hid_riscos.h"
 #include "hidtest.h"
+#include "mxmap.h"
 #include "sound_ring.h"
 #include "bt_info.h"
 
@@ -182,6 +183,8 @@ unsigned int btv_hid_riscos_poll(btv_hid_riscos *r, uint32_t *f)
 /* RISC OS's side of HID, recorded. */
 static unsigned int kb_attach, kb_detach, mouse_attach_n, pad_events, pad_detach_n;
 static unsigned int kbd_reports, mouse_events;
+static uint32_t last_mouse_buttons;
+static int32_t last_mouse_dx;
 static uint8_t last_kbd[8];
 static uint8_t last_key_bits[32];
 static btv_hid_extra_event last_pad;
@@ -212,7 +215,8 @@ void btv_hid_riscos_mouse_report(btv_hid_riscos *r, btv_hid_mouse *m, const uint
 { (void)r; (void)m; (void)p; (void)n; mouse_events++; }
 void btv_hid_riscos_mouse_event(btv_hid_riscos *r, btv_hid_mouse *m, uint32_t b,
                                 int32_t dx, int32_t dy, int32_t w, int32_t pan)
-{ (void)r; (void)m; (void)b; (void)dx; (void)dy; (void)w; (void)pan; mouse_events++; }
+{ (void)r; (void)m; (void)dy; (void)w; (void)pan;
+  last_mouse_buttons=b; last_mouse_dx=dx; mouse_events++; }
 void btv_hid_riscos_pad_event(btv_hid_riscos *r, btv_hid_pad *pad, const btv_hid_extra_event *e)
 { (void)r; (void)pad; last_pad = *e; pad_events++; }
 void btv_hid_riscos_pad_detach(btv_hid_riscos *r, btv_hid_pad *pad)
@@ -944,6 +948,28 @@ static void hid_report_from_device(const uint8_t *data, unsigned int n)
 		push_acl(chans[k].remote, data, n);
 }
 
+/* Exercise separate report IDs through the actual classic HID interrupt path. */
+static void hid_split_pointer(void)
+{
+    static const uint8_t down[]={0xa1,1,1},up[]={0xa1,1,0},move[]={0xa1,2,7,0};
+    static const uint8_t short_report[]={0xa1,1};
+    btp_hid *h; unsigned int i;
+    hid_reset(BTC_DEV_HID|BTC_DEV_MOUSE);prefer_boot=0;record_boot_device=1;
+    build_record_for(split_mouse_map,sizeof split_mouse_map);
+    CHECK("split classic pointer connection starts",btc_connect(&core,PEER,0,0,BTC_PROFILE_HID));
+    h=&core.profiles->hid[0];
+    for(i=0;i<300 && h->state!=BTP_HID_READY;i++) pump(1);
+    CHECK("split classic pointer reaches report mode",h->state==BTP_HID_READY && h->report_mode);
+    hid_report_from_device(down,sizeof down);pump(5);
+    CHECK("split classic button down delivered",mouse_events==1 && last_mouse_buttons==1);
+    hid_report_from_device(move,sizeof move);pump(5);
+    CHECK("split classic movement keeps button down",mouse_events==2 && last_mouse_buttons==1 && last_mouse_dx==7);
+    hid_report_from_device(short_report,sizeof short_report);pump(5);
+    CHECK("short classic button report keeps button down",mouse_events==3 && last_mouse_buttons==1);
+    hid_report_from_device(up,sizeof up);pump(5);
+    CHECK("split classic button up delivered",mouse_events==4 && last_mouse_buttons==0);
+}
+
 static void hid_outgoing(void)
 {
 	unsigned int i;
@@ -1415,6 +1441,7 @@ int main(void)
 	stalls_and_pauses();
 	reconnect();
 	hid_outgoing();
+	hid_split_pointer();
 	hid_incoming();
 	hid_slow_pairing();
 	hid_odd();

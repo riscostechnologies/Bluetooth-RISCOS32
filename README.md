@@ -114,6 +114,12 @@ RTL8922AU firmware has a section for ROM version 1. Other revisions, or a
 security selector requiring a header absent from the supplied image, stop
 with an error.
 
+Report-mode mice that use separate button and movement reports retain each
+report's button state, including when a report is truncated. This prevents a
+movement-only report from releasing a held button. The change has been tested
+with simulated classic Bluetooth and Low Energy mice; physical-device testing
+is still needed.
+
 Older cached keyboard layouts that contain modifiers but no recognised keys
 are read again without removing the bond. Existing ordinary keyboard and mouse
 caches remain usable. Controller layouts with a misread unsigned range are

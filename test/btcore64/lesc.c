@@ -596,6 +596,11 @@ static void att_from_host(const uint8_t *p, unsigned int n)
 		for (i = 0; i < DB_COUNT; i++)
 			if (db[i].handle == h && db[i].uuid == 0x2908) {
 				r[0] = 0x0b; memcpy(r + 1, db[i].value, 2);
+                if (cur_map == split_mouse_map) {
+                    if (h == 0x002c) r[1] = 1;
+                    else if (h == 0x0030) r[1] = 2;
+                    else if (h == 0x0037) r[1] = 3;
+                }
 				att_reply(r, 3);
 				return;
 			}
@@ -743,6 +748,21 @@ static void gatt_checks(const char *tag)
 	CHECK("report protocol is selected (Protocol Mode = 1)",
 	      protocol_writes == 1 && protocol_value == 1);
 	mouse_checks();
+}
+
+/* Exercise separate input Report characteristics through the actual LE path. */
+static void split_pointer_over_le(void)
+{
+    static const uint8_t down[]={1},up[]={0},move[]={7,0};
+    reset_world();scenario=JUST_WORKS;cur_map=split_mouse_map;cur_map_len=sizeof split_mouse_map;
+    connect_and_drive();
+    CHECK("split LE pointer reaches report mode",le()->state==BTP_LE_READY && le()->report_mode && cccd_writes==3);
+    notify(H_MOUSE_IN,down,sizeof down);pump(6);
+    CHECK("split LE button down delivered",mouse_events==1 && last_mouse.buttons==1);
+    notify(H_HIDPP_IN,move,sizeof move);pump(6);
+    CHECK("split LE movement keeps button down",mouse_events==2 && last_mouse.buttons==1 && last_mouse.dx==7);
+    notify(H_MOUSE_IN,up,sizeof up);pump(6);
+    CHECK("split LE button up delivered",mouse_events==3 && last_mouse.buttons==0);
 }
 
 static void just_works(void)
@@ -1483,6 +1503,7 @@ int main(void)
 	just_works();
 	reconnect();
 	fast_reconnect();
+	split_pointer_over_le();
 	passkey();
 	refusals();
 	extras_over_le();

@@ -408,9 +408,16 @@ int btv_hid_map_decode(const btv_hid_map *m, uint8_t id, const uint8_t *report,
         case BTV_HIDF_BUTTONS:
             e->pointer = 1;
             for (k = 0; k < f->count; ++k)
-                if (get_bits(report, bytes, f->offset + k, 1) &&
-                    f->aux + k >= 1u && f->aux + k <= 32u)
-                    e->buttons |= 1u << (f->aux + k - 1u);
+            {
+                uint32_t bit = (uint32_t)f->offset + k;
+                if (f->aux + k >= 1u && f->aux + k <= 32u &&
+                    (bit >> 3) < bytes)
+                {
+                    uint32_t button = 1u << (f->aux + k - 1u);
+                    e->button_mask |= button;
+                    if (get_bits(report, bytes, bit, 1)) e->buttons |= button;
+                }
+            }
             break;
         case BTV_HIDF_X: e->pointer = 1; e->dx = signed_bits(report, bytes, f); break;
         case BTV_HIDF_Y: e->pointer = 1; e->dy = signed_bits(report, bytes, f); break;
