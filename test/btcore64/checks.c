@@ -37,7 +37,7 @@ static unsigned int sent_count;
 static struct { uint8_t bytes[260]; unsigned int length; } queue[QUEUE_MAX];
 static unsigned int queue_head, queue_tail;
 
-#define TICKETS 65536
+#define TICKETS 262144
 static uint8_t ticket_kind[TICKETS];
 static uint32_t next_ticket;
 
@@ -56,6 +56,9 @@ static int fake_realtek_v2;
 static int fake_realtek_cu;
 static int fake_rom_failure;
 static uint8_t fake_intel_image;
+static uint8_t fake_intel_variant=0x0b, fake_intel_hwrev=1, fake_intel_fwrev;
+static uint8_t fake_intel_cnvi0, fake_intel_cnvi1=4, fake_intel_cnvr0=0x10, fake_intel_cnvr1=4;
+static uint8_t fake_intel_cnvr3;
 static int fake_intel_download, fake_intel_ack_error, fake_intel_usb_error, fake_intel_stall, fake_intel_modern;
 static uint8_t fake_intel_bulk_reply[6];
 static unsigned fake_intel_bulk_at=6, fake_intel_bulk_count;
@@ -90,10 +93,13 @@ static unsigned int boot_reply(uint16_t opcode, uint8_t *e)
 	                 static const uint8_t tlv[]={0x10,4,0,4,0,0, 0x11,4,0x10,4,0,0,
 	                     0x12,4,0,0x37,0x17,0, 0x1c,1,1, 0x2e,1,0, 0x2f,1,1};
 	                 n=33; memcpy(e+6,tlv,sizeof tlv);
+	                 e[8]=fake_intel_cnvi0; e[9]=fake_intel_cnvi1;
+	                 e[14]=fake_intel_cnvr0; e[15]=fake_intel_cnvr1;
+	                 e[17]=fake_intel_cnvr3;
 	                 e[26]=fake_intel_image==0x23 ? 3 : 1;
 	             } else {
-	                 n = 15; e[6] = 0x37; e[7] = 0x0b;
-	                 e[8] = 1; e[9] = fake_intel_image;
+	                 n = 15; e[6] = 0x37; e[7] = fake_intel_variant;
+	                 e[8] = fake_intel_hwrev; e[9] = fake_intel_image; e[10] = fake_intel_fwrev;
 	             } break;
 	case 0xfc0d: n = 28; e[9] = 5; break;
 	case 0x1002: n = 70; break;
@@ -287,7 +293,7 @@ static const uint8_t *intel_load(const char *leaf, uint32_t *bytes)
 	snprintf(intel_test_leaf,sizeof intel_test_leaf,"%s",leaf); ++intel_test_loads;
 	if (intel_test_use_real) {
 		char path[160]; FILE *f; long n; uint8_t *data;
-		snprintf(path,sizeof path,"../../desktop/firmware/%s,ffd",leaf);
+		snprintf(path,sizeof path,"../../desktop/firmware/%s,ffd",btv_hci_intel_firmware_alias(leaf));
 		f=fopen(path,"rb"); if (!f) return NULL;
 		if (fseek(f,0,SEEK_END) || (n=ftell(f))<0 || fseek(f,0,SEEK_SET)) { fclose(f); return NULL; }
 		data=malloc((size_t)n); if (!data || fread(data,1,(size_t)n,f)!=(size_t)n) {
@@ -1717,7 +1723,46 @@ static void adapter_identification(void)
 	      core.state==BTC_READY && fake_intel_bulk_count>2500 &&
 	      fake_intel_payload==fake_intel_expected && intel_test_loads==2 && intel_test_releases==2 &&
 	      opcode_of(0)==0xfc05 && opcode_of(1)==0xfc01 && opcode_of(2)==0xfc05 && opcode_of(3)==0xfc8b);
+	{
+		static const struct {
+			uint8_t modern,variant,hw,fw,cnvi0,cnvi1,cnvr0,cnvr1,cnvr3;
+			const char *config;
+		} cases[]={
+			{0,0x12,0,1,0,4,0x10,4,0,"ibt_18_0_1_ddc"},
+			{0,0x12,16,1,0,4,0x10,4,0,"ibt_18_16_1_ddc"},
+			{0,0x14,1,3,0,4,0x10,4,0,"ibt_20_1_3_ddc"},
+			{0,0x14,1,4,0,4,0x10,4,0,"ibt_20_1_4_ddc"},
+			{1,0,0,0,1,4,2,2,1,"ibt_1040_2120_ddc"},
+			{1,0,0,0,0x10,4,0x10,4,0,"ibt_0041_0041_ddc"}
+		};
+		unsigned k;
+		for(k=0;k<sizeof cases/sizeof cases[0];++k) {
+			char label[96];
+			fake_intel_modern=cases[k].modern;
+			fake_intel_variant=cases[k].variant; fake_intel_hwrev=cases[k].hw; fake_intel_fwrev=cases[k].fw;
+			fake_intel_cnvi0=cases[k].cnvi0; fake_intel_cnvi1=cases[k].cnvi1;
+			fake_intel_cnvr0=cases[k].cnvr0; fake_intel_cnvr1=cases[k].cnvr1;
+			fake_intel_cnvr3=cases[k].cnvr3;
+			intel_test_loads=intel_test_releases=0;
+			memset(sent,0,sizeof sent); sent_count=queue_head=queue_tail=0;
+			fake_intel_image=0x06; fake_intel_bulk_at=6; fake_intel_bulk_count=0; fake_intel_payload=0;
+			if (!btc_start(&core,(struct btc_profiles *)profiles_storage,&completion,clock_ms)) break;
+			for(i=0;i<50000 && core.state!=BTC_READY && core.state!=BTC_FAILED;++i) pump(1);
+			if (core.state!=BTC_READY)
+				fprintf(stderr,"Intel %s failed: state %u error %x boot %u/%u, leaf %s, fragments %u bytes %u/%u\n",
+				        cases[k].config,core.state,core.error,core.boot.stage,core.boot.error,
+				        intel_test_leaf,fake_intel_bulk_count,fake_intel_payload,fake_intel_expected);
+			snprintf(label,sizeof label,"Intel %s completes firmware and configuration startup",cases[k].config);
+			CHECK(label,core.state==BTC_READY && fake_intel_bulk_count>2000 &&
+			      fake_intel_payload==fake_intel_expected && intel_test_loads==2 && intel_test_releases==2 &&
+			      strcmp(intel_test_leaf,cases[k].config)==0);
+		}
+		CHECK("all additional Intel firmware cases were exercised", k==sizeof cases/sizeof cases[0]);
+	}
 	fake_intel_modern=0;
+	fake_intel_variant=0x0b; fake_intel_hwrev=1; fake_intel_fwrev=0;
+	fake_intel_cnvi0=0; fake_intel_cnvi1=4; fake_intel_cnvr0=0x10; fake_intel_cnvr1=4;
+	fake_intel_cnvr3=0;
 	intel_test_use_real=0;
 	memset(sent,0,sizeof sent); sent_count=queue_head=queue_tail=0;
 	fake_intel_image=0x06; fake_intel_bulk_at=6; fake_intel_bulk_count=0; fake_intel_payload=0;

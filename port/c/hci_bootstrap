@@ -376,12 +376,27 @@ static uint16_t intel_top_id(uint32_t value)
 
 const char *btv_hci_intel_firmware_alias(const char *leaf)
 {
+#define INTEL_ALIAS(from, to) {from "_sfi", to "_sfi"}, {from "_ddc", to "_ddc"}
+    static const struct { const char *from, *to; } aliases[] = {
+        INTEL_ALIAS("ibt_18_0_1", "ibt_17_0_1"),
+        INTEL_ALIAS("ibt_18_16_1", "ibt_17_16_1"),
+        INTEL_ALIAS("ibt_20_1_3", "ibt_20_0_3"),
+        INTEL_ALIAS("ibt_1040_0041", "ibt_0040_0041"),
+        INTEL_ALIAS("ibt_1040_1050", "ibt_0040_0041"),
+        INTEL_ALIAS("ibt_1040_4150", "ibt_0040_0041"),
+        INTEL_ALIAS("ibt_0040_2120", "ibt_0040_1020"),
+        INTEL_ALIAS("ibt_1040_1020", "ibt_0040_1020"),
+        INTEL_ALIAS("ibt_1040_2120", "ibt_0040_1020")
+    };
+#undef INTEL_ALIAS
     static const char *const quasar[] = {
         "ibt_19_0_0", "ibt_19_0_1", "ibt_19_0_3", "ibt_19_16_4",
         "ibt_19_32_0", "ibt_19_32_1", "ibt_19_32_4", "ibt_19_240_1", "ibt_19_240_4"
     };
     unsigned int i;
     if (leaf == NULL) return NULL;
+    for (i = 0; i < sizeof aliases / sizeof aliases[0]; ++i)
+        if (strcmp(leaf, aliases[i].from) == 0) return aliases[i].to;
     for (i = 0; i < sizeof quasar / sizeof quasar[0]; ++i)
     {
         size_t n = strlen(quasar[i]);

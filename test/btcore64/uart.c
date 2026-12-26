@@ -589,6 +589,12 @@ static void intel_firmware_selection(void)
           strcmp(btv_hci_intel_firmware_alias("ibt_19_32_4_ddc"),"ibt_19_0_4_ddc")==0 &&
           strcmp(btv_hci_intel_firmware_alias("ibt_0040_1050_sfi"),"ibt_0040_0041_sfi")==0 &&
           strcmp(btv_hci_intel_firmware_alias("ibt_19_32_40_sfi"),"ibt_19_32_40_sfi")==0);
+    CHECK("Intel 9260, 22161 and modern firmware aliases use their upstream files",
+          strcmp(btv_hci_intel_firmware_alias("ibt_18_0_1_sfi"),"ibt_17_0_1_sfi")==0 &&
+          strcmp(btv_hci_intel_firmware_alias("ibt_18_16_1_ddc"),"ibt_17_16_1_ddc")==0 &&
+          strcmp(btv_hci_intel_firmware_alias("ibt_20_1_3_sfi"),"ibt_20_0_3_sfi")==0 &&
+          strcmp(btv_hci_intel_firmware_alias("ibt_1040_2120_sfi"),"ibt_0040_1020_sfi")==0 &&
+          strcmp(btv_hci_intel_firmware_alias("ibt_1040_2120_ddc"),"ibt_0040_1020_ddc")==0);
     strcpy(name,"unchanged");
     CHECK("short Intel firmware name buffer remains unchanged",
           !btv_hci_intel_firmware_leaf(&boot,name,5) && strcmp(name,"unchanged")==0);
