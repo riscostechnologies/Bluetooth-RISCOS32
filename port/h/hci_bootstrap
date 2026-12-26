@@ -35,7 +35,13 @@ typedef struct btv_hci_bootstrap
     /* Vendor start-up, before Reset (BTV_VENDOR_*): Realtek patch download. */
     uint8_t vendor, rom_version, download_index, download_last, vendor_hci_version;
     uint8_t security_id, security_checked, rom_known, rom_status;
-    uint8_t intel_variant, intel_image;
+    uint8_t intel_variant, intel_image, intel_hw_revision, intel_fw_revision;
+    uint8_t intel_download_enabled, intel_tlv, intel_fields, intel_engine, intel_limited;
+    uint8_t intel_attempted;
+    uint16_t intel_device_revision;
+    uint32_t intel_cnvi_top, intel_cnvr_top;
+    const uint8_t *intel_config;
+    uint32_t intel_config_bytes, intel_config_offset;
     uint16_t manufacturer, hci_revision, lmp_subversion;
     const uint8_t *patch;
     uint32_t patch_bytes, patch_sent, patch_chunk;
@@ -49,12 +55,19 @@ enum btv_boot_vendor
     BTV_VENDOR_NEED_PATCH,  /* waiting for the owner: btv_hci_bootstrap_patch */
     BTV_VENDOR_DOWNLOAD,    /* Realtek: Download (0xFC20), 252 bytes a time */
     BTV_VENDOR_SECURITY,    /* Realtek v2: Read firmware security selector */
-    BTV_VENDOR_INTEL_VERSION /* Intel: identify running image before Reset */
+    BTV_VENDOR_INTEL_VERSION, /* Intel: identify running image before Reset */
+    BTV_VENDOR_INTEL_PARAMS,  /* Intel legacy bootloader: read boot parameters */
+    BTV_VENDOR_INTEL_NEED_IMAGE, /* owner must supply the selected SFI */
+    BTV_VENDOR_INTEL_TRANSFER, /* owner is transferring SFI through bulk USB */
+    BTV_VENDOR_INTEL_NEED_CONFIG, /* optional board configuration */
+    BTV_VENDOR_INTEL_CONFIG /* send one validated DDC record per command */
 };
 
 /* Match only USB identities whose Intel version query is known. */
 int btv_hci_intel_usb(uint16_t vendor, uint16_t product);
 int btv_hci_bootstrap_intel_probe(btv_hci_bootstrap *boot);
+/* Opt in only when the owner implements the complete Intel USB transport. */
+int btv_hci_bootstrap_intel_enable_download(btv_hci_bootstrap *boot);
 
 /* Intel signed SFI transport plan. The image remains unmodified and must
  * stay alive until the transfer ends. open validates the complete command
@@ -77,6 +90,43 @@ int btv_intel_sfi_ack(btv_intel_sfi *plan);
 /* Only a complete successful 0xfc09 response advances the staged fragment.
  * Return 1 for an acknowledgement, 0 for an unrelated event, -1 on error. */
 int btv_intel_sfi_ack_event(btv_intel_sfi *plan, const uint8_t *event, size_t bytes);
+/* Selection is available only after all required controller fields have been
+ * verified. The leaf uses underscores so it is a single RISC OS filename. */
+int btv_hci_intel_firmware_leaf(const btv_hci_bootstrap *boot, char *output, size_t capacity);
+/* Resolve upstream firmware aliases without duplicating the binary files. */
+const char *btv_hci_intel_firmware_alias(const char *leaf);
+int btv_hci_bootstrap_intel_supply_image(btv_hci_bootstrap *boot, btv_intel_sfi *plan,
+                                        const uint8_t *image, size_t bytes);
+/* NULL/zero skips an absent optional config. A supplied config stays alive
+ * until the bootstrap leaves the CONFIG stage. */
+int btv_hci_bootstrap_intel_config(btv_hci_bootstrap *boot, const uint8_t *data, size_t bytes);
+
+enum btv_intel_transfer_phase
+{
+    BTV_INTEL_SEND, BTV_INTEL_WAIT_RESULT, BTV_INTEL_RESET_READY,
+    BTV_INTEL_WAIT_BOOT, BTV_INTEL_DONE, BTV_INTEL_FAILED
+};
+typedef struct btv_intel_transfer
+{
+    btv_hci_bootstrap *boot;
+    btv_intel_sfi *plan;
+    uint8_t phase, submitted, usb_done, acknowledged, result_seen, boot_seen;
+} btv_intel_transfer;
+/* Transfer events are serialized. The owner polls USB OUT and bulk IN
+ * independently; either can complete first. Interrupt events are separate. */
+int btv_intel_transfer_begin(btv_intel_transfer *transfer, btv_hci_bootstrap *boot,
+                             btv_intel_sfi *plan);
+size_t btv_intel_transfer_bulk_command(btv_intel_transfer *transfer, uint8_t *output, size_t capacity);
+int btv_intel_transfer_bulk_sent(btv_intel_transfer *transfer);
+int btv_intel_transfer_bulk_done(btv_intel_transfer *transfer, int ok, uint32_t now);
+int btv_intel_transfer_bulk_event(btv_intel_transfer *transfer, const uint8_t *event,
+                                  size_t bytes, uint32_t now);
+int btv_intel_transfer_interrupt(btv_intel_transfer *transfer, const uint8_t *event,
+                                  size_t bytes, uint32_t now);
+size_t btv_intel_transfer_reset_command(btv_intel_transfer *transfer, uint8_t *output,
+                                         size_t capacity);
+int btv_intel_transfer_reset_sent(btv_intel_transfer *transfer);
+int btv_intel_transfer_reset_done(btv_intel_transfer *transfer, int ok, uint32_t now);
 
 /* Ask the controller who made it before Reset, so that a Realtek chip can
  * be sent its patch. Call after start, before the first command. */

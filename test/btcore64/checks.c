@@ -20,6 +20,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "bt_core.h"
@@ -36,7 +37,7 @@ static unsigned int sent_count;
 static struct { uint8_t bytes[260]; unsigned int length; } queue[QUEUE_MAX];
 static unsigned int queue_head, queue_tail;
 
-#define TICKETS 256
+#define TICKETS 65536
 static uint8_t ticket_kind[TICKETS];
 static uint32_t next_ticket;
 
@@ -55,6 +56,10 @@ static int fake_realtek_v2;
 static int fake_realtek_cu;
 static int fake_rom_failure;
 static uint8_t fake_intel_image;
+static int fake_intel_download, fake_intel_ack_error, fake_intel_usb_error, fake_intel_stall, fake_intel_modern;
+static uint8_t fake_intel_bulk_reply[6];
+static unsigned fake_intel_bulk_at=6, fake_intel_bulk_count;
+static uint32_t fake_intel_payload, fake_intel_expected;
 
 static unsigned int boot_reply(uint16_t opcode, uint8_t *e)
 {
@@ -80,8 +85,17 @@ static unsigned int boot_reply(uint16_t opcode, uint8_t *e)
 	case 0xfc6d: if (fake_rom_failure) { n = 6; e[5] = 1; }
 	             else { n = 7; e[6] = 2; } break;
 	case 0xfc61: n = 8; e[6] = 7; e[7] = 0; break;
-	case 0xfc05: n = 15; e[6] = 0x37; e[7] = 0x0b;
-	             e[8] = 1; e[9] = fake_intel_image; break;
+	case 0xfc05:
+	             if (fake_intel_modern) {
+	                 static const uint8_t tlv[]={0x10,4,0,4,0,0, 0x11,4,0x10,4,0,0,
+	                     0x12,4,0,0x37,0x17,0, 0x1c,1,1, 0x2e,1,0, 0x2f,1,1};
+	                 n=33; memcpy(e+6,tlv,sizeof tlv);
+	                 e[26]=fake_intel_image==0x23 ? 3 : 1;
+	             } else {
+	                 n = 15; e[6] = 0x37; e[7] = 0x0b;
+	                 e[8] = 1; e[9] = fake_intel_image;
+	             } break;
+	case 0xfc0d: n = 28; e[9] = 5; break;
 	case 0x1002: n = 70; break;
 	case 0x2002: n = 9; e[6] = 0xfb; e[7] = 0x00; e[8] = 8; break;  /* LE buffer */
 	default: break;
@@ -100,6 +114,10 @@ static void answer(const uint8_t *command)
 	uint16_t opcode = (uint16_t)(command[0] | (command[1] << 8));
 	uint8_t e[80];
 
+	if (opcode==0xfc01 && fake_intel_download) {
+		static const uint8_t booted[]={0xff,1,2};
+		fake_intel_image=0x23; send_event(booted,sizeof booted); return;
+	}
 	switch (opcode) {
 	case 0x0401: case 0x0405: case 0x0406: case 0x0411: case 0x0413:
 	case 0x0419: case 0x0409:
@@ -171,6 +189,18 @@ int btv_host_bridge_submit(unsigned int kind, const uint8_t *data,
 			answer(data);
 		}
 	}
+	else if (kind == BTV_HOST_BRIDGE_ACL_OUT && fake_intel_download) {
+		static const uint8_t ack[]={0x0e,4,1,9,0xfc,0};
+		static const uint8_t finished[]={0xff,5,6,0,0,0,0};
+		if (bytes < 4 || data[0] != 9 || data[1] != 0xfc || fake_intel_bulk_at != 6)
+			return BTV_HOST_BRIDGE_INVALID;
+		memcpy(fake_intel_bulk_reply,ack,sizeof ack);
+		if (fake_intel_ack_error) fake_intel_bulk_reply[5]=1;
+		fake_intel_bulk_at=0; ++fake_intel_bulk_count;
+		if (data[3]==1) fake_intel_payload += bytes-4;
+		if (data[3]==1 && fake_intel_payload==fake_intel_expected && !fake_intel_ack_error)
+			send_event(finished,sizeof finished);
+	}
 	return BTV_HOST_BRIDGE_OK;
 }
 
@@ -182,6 +212,17 @@ int btv_host_bridge_poll(uint32_t ticket, btv_host_bridge_completion *c)
 	c->kind = kind;
 	if (kind == BTV_HOST_BRIDGE_COMMAND) {
 		if (ticket_failed[ticket % TICKETS]) c->error = 1;
+		return BTV_HOST_BRIDGE_OK;
+	}
+	if (kind == BTV_HOST_BRIDGE_ACL_OUT && fake_intel_download) {
+		if (fake_intel_usb_error) c->error=1;
+		return BTV_HOST_BRIDGE_OK;
+	}
+	if (kind == BTV_HOST_BRIDGE_ACL_IN && fake_intel_download && !fake_intel_stall && fake_intel_bulk_at < 6) {
+		unsigned n=6-fake_intel_bulk_at;
+		if (n>2) n=2;
+		memcpy(c->data,fake_intel_bulk_reply+fake_intel_bulk_at,n);
+		fake_intel_bulk_at+=n; c->bytes=n;
 		return BTV_HOST_BRIDGE_OK;
 	}
 	if (kind == BTV_HOST_BRIDGE_EVENT_IN && queue_head != queue_tail) {
@@ -236,6 +277,39 @@ static int modern_requires_rom(uint8_t version, uint16_t revision, uint16_t subv
 { return v2_needs_security(version, revision, subversion) ||
          (revision == 14 && subversion == 0x8761); }
 static int intel_selected(void) { return 1; }
+static uint8_t intel_test_firmware[652];
+static const uint8_t intel_test_config[]={3,1,2,3,2,4,5};
+static unsigned intel_test_loads, intel_test_releases;
+static int intel_test_use_real;
+static char intel_test_leaf[48];
+static const uint8_t *intel_load(const char *leaf, uint32_t *bytes)
+{
+	snprintf(intel_test_leaf,sizeof intel_test_leaf,"%s",leaf); ++intel_test_loads;
+	if (intel_test_use_real) {
+		char path[160]; FILE *f; long n; uint8_t *data;
+		snprintf(path,sizeof path,"../../desktop/firmware/%s,ffd",leaf);
+		f=fopen(path,"rb"); if (!f) return NULL;
+		if (fseek(f,0,SEEK_END) || (n=ftell(f))<0 || fseek(f,0,SEEK_SET)) { fclose(f); return NULL; }
+		data=malloc((size_t)n); if (!data || fread(data,1,(size_t)n,f)!=(size_t)n) {
+			free(data); fclose(f); return NULL;
+		}
+		fclose(f); *bytes=(uint32_t)n;
+		if (strstr(leaf,"_sfi")!=NULL) fake_intel_expected=*bytes-(fake_intel_modern?964u:644u);
+		return data;
+	}
+	if (strstr(leaf,"_ddc")!=NULL) {
+		*bytes=sizeof intel_test_config;
+		return intel_test_config;
+	}
+	*bytes=sizeof intel_test_firmware;
+	fake_intel_expected=*bytes-644u;
+	return intel_test_firmware;
+}
+static void intel_free(const uint8_t *image)
+{
+	if (intel_test_use_real) { free((void *)image); ++intel_test_releases; }
+	else if (image==intel_test_firmware || image==intel_test_config) ++intel_test_releases;
+}
 void btc_l2cap_link_closed(btc_core *c, uint8_t l) { (void)c; (void)l; }
 void btc_l2cap_receive(btc_core *c, uint8_t l, const uint8_t *p, size_t n)
 { (void)c; (void)l; (void)p; (void)n; }
@@ -1599,6 +1673,90 @@ static void adapter_identification(void)
 	CHECK("Intel bootloader stops before HCI Reset with the specific error",
 	      core.state == BTC_FAILED && core.error == (0x0400u | BTV_BOOT_INTEL_FIRMWARE_REQUIRED) &&
 	      sent_count == 1 && opcode_of(0) == 0xfc05);
+	memset(intel_test_firmware,0,sizeof intel_test_firmware);
+	intel_test_firmware[10]=1; intel_test_firmware[644]=0x0e;
+	intel_test_firmware[645]=0xfc; intel_test_firmware[646]=5;
+	intel_test_firmware[647]=0x12; intel_test_firmware[648]=0x34;
+	intel_test_firmware[649]=0x56; intel_test_firmware[650]=0x78;
+	btc_intel_firmware=intel_load; btc_intel_firmware_release=intel_free;
+	intel_test_loads=intel_test_releases=0;
+	fake_intel_download=1; fake_intel_bulk_at=6; fake_intel_bulk_count=0; fake_intel_payload=0;
+	memset(sent,0,sizeof sent); sent_count=queue_head=queue_tail=0;
+	fake_intel_image=0x06;
+	CHECK("Intel startup with a firmware provider starts",
+	      btc_start(&core,(struct btc_profiles *)profiles_storage,&completion,clock_ms));
+	for(i=0;i<500 && core.state!=BTC_READY && core.state!=BTC_FAILED;++i) pump(1);
+	CHECK("Intel startup loads the selected image over split bulk replies",
+	      core.state==BTC_READY && intel_test_loads==2 && intel_test_releases==2 &&
+	      strcmp(intel_test_leaf,"ibt_11_5_ddc")==0 && fake_intel_bulk_count==6 &&
+	      opcode_of(0)==0xfc05 && opcode_of(1)==0xfc0d && opcode_of(2)==0xfc01 &&
+	      opcode_of(3)==0xfc05 && opcode_of(4)==0xfc8b && opcode_of(5)==0xfc8b);
+	intel_test_use_real=1; intel_test_loads=intel_test_releases=0;
+	memset(sent,0,sizeof sent); sent_count=queue_head=queue_tail=0;
+	fake_intel_image=0x06; fake_intel_bulk_at=6; fake_intel_bulk_count=0; fake_intel_payload=0;
+	CHECK("Intel startup begins with the supplied 8260 firmware image",
+	      btc_start(&core,(struct btc_profiles *)profiles_storage,&completion,clock_ms));
+	for(i=0;i<50000 && core.state!=BTC_READY && core.state!=BTC_FAILED;++i) pump(1);
+	if (core.state!=BTC_READY)
+		fprintf(stderr,"Intel firmware fixture failed: state %u error %x, "
+		        "boot %u/%u transfer %u, fragments %u, bytes %u/%u\n",
+		        core.state,core.error,core.boot.stage,core.boot.error,
+		        core.intel_transfer.phase,fake_intel_bulk_count,
+		        fake_intel_payload,fake_intel_expected);
+	CHECK("a complete Intel firmware image starts through simulated USB",
+	      core.state==BTC_READY && fake_intel_bulk_count>2000 &&
+	      fake_intel_payload==fake_intel_expected && intel_test_loads==2 && intel_test_releases==2 &&
+	      opcode_of(2)==0xfc01 && opcode_of(3)==0xfc05 && opcode_of(4)==0xfc8b);
+	intel_test_loads=intel_test_releases=0; fake_intel_modern=1;
+	memset(sent,0,sizeof sent); sent_count=queue_head=queue_tail=0;
+	fake_intel_image=0x06; fake_intel_bulk_at=6; fake_intel_bulk_count=0; fake_intel_payload=0;
+	CHECK("newer Intel startup begins with a TLV controller identity",
+	      btc_start(&core,(struct btc_profiles *)profiles_storage,&completion,clock_ms));
+	for(i=0;i<50000 && core.state!=BTC_READY && core.state!=BTC_FAILED;++i) pump(1);
+	CHECK("a complete newer Intel image starts through simulated USB",
+	      core.state==BTC_READY && fake_intel_bulk_count>2500 &&
+	      fake_intel_payload==fake_intel_expected && intel_test_loads==2 && intel_test_releases==2 &&
+	      opcode_of(0)==0xfc05 && opcode_of(1)==0xfc01 && opcode_of(2)==0xfc05 && opcode_of(3)==0xfc8b);
+	fake_intel_modern=0;
+	intel_test_use_real=0;
+	memset(sent,0,sizeof sent); sent_count=queue_head=queue_tail=0;
+	fake_intel_image=0x06; fake_intel_bulk_at=6; fake_intel_bulk_count=0; fake_intel_payload=0;
+	fake_intel_ack_error=1;
+	CHECK("Intel startup begins before a rejected fragment",
+	      btc_start(&core,(struct btc_profiles *)profiles_storage,&completion,clock_ms));
+	for(i=0;i<500 && core.state!=BTC_READY && core.state!=BTC_FAILED;++i) pump(1);
+	CHECK("rejected Intel fragment stops before reset",
+	      core.state==BTC_FAILED && fake_intel_bulk_count==1 && sent_count==2 &&
+	      opcode_of(1)==0xfc0d);
+	for(i=0;i<10 && core.state!=BTC_OFF;++i) pump(1);
+	CHECK("failed Intel download releases its firmware image",
+	      core.state==BTC_OFF && intel_test_releases==3);
+	fake_intel_ack_error=0; fake_intel_usb_error=1;
+	memset(sent,0,sizeof sent); sent_count=queue_head=queue_tail=0;
+	fake_intel_image=0x06; fake_intel_bulk_at=6; fake_intel_bulk_count=0; fake_intel_payload=0;
+	CHECK("Intel startup begins before a bulk USB failure",
+	      btc_start(&core,(struct btc_profiles *)profiles_storage,&completion,clock_ms));
+	for(i=0;i<500 && core.state!=BTC_READY && core.state!=BTC_FAILED;++i) pump(1);
+	CHECK("a failed Intel bulk transfer is not retried",
+	      core.state==BTC_FAILED && core.error==(0x0400u | BTV_BOOT_TRANSPORT_ERROR) &&
+	      fake_intel_bulk_count==1 && sent_count==2);
+	for(i=0;i<10 && core.state!=BTC_OFF;++i) pump(1);
+	CHECK("failed Intel bulk USB is closed and released",
+	      core.state==BTC_OFF && intel_test_releases==4);
+	fake_intel_usb_error=0; fake_intel_stall=1;
+	memset(sent,0,sizeof sent); sent_count=queue_head=queue_tail=0;
+	fake_intel_image=0x06; fake_intel_bulk_at=6; fake_intel_bulk_count=0; fake_intel_payload=0;
+	CHECK("Intel startup begins before a stalled acknowledgement",
+	      btc_start(&core,(struct btc_profiles *)profiles_storage,&completion,clock_ms));
+	for(i=0;i<800 && core.state!=BTC_READY && core.state!=BTC_FAILED;++i) pump(1);
+	CHECK("stalled Intel acknowledgements time out without issuing Reset",
+	      core.state==BTC_FAILED && core.error==(0x0400u | BTV_BOOT_TIMEOUT) &&
+	      fake_intel_bulk_count==1 && sent_count==2);
+	for(i=0;i<10 && core.state!=BTC_OFF;++i) pump(1);
+	CHECK("stalled Intel download is closed and released",
+	      core.state==BTC_OFF && intel_test_releases==5);
+	fake_intel_stall=fake_intel_download=0;
+	btc_intel_firmware=NULL; btc_intel_firmware_release=NULL;
 	fake_intel_image = 0;
 	btc_intel_usb_probe = NULL;
 	fake_realtek_v2 = 0;

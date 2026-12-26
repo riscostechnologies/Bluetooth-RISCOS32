@@ -259,6 +259,11 @@ typedef struct btc_core
     uint32_t error, now, state_since;
     btv_hci_bootstrap boot;
     btv_controller_info info;
+    btv_intel_sfi intel_plan;
+    btv_intel_transfer intel_transfer;
+    uint8_t intel_active, intel_image_owned, intel_output_kind;
+    const uint8_t *intel_config_owned;
+    char intel_config_leaf[48];
     /* Transport tickets. */
     uint32_t command_ticket, acl_in_ticket;
     uint32_t event_ticket[BTC_EVENT_SLOTS];
@@ -372,6 +377,10 @@ extern int (*btc_vendor_requires_rom)(uint8_t hci_version,
                                        uint16_t lmp_subversion);
 /* True only for a selected, known Intel USB controller. */
 extern int (*btc_intel_usb_probe)(void);
+/* Both hooks are required to enable Intel firmware download. The returned
+ * image remains owned by the provider until release. */
+extern const uint8_t *(*btc_intel_firmware)(const char *leaf, uint32_t *bytes);
+extern void (*btc_intel_firmware_release)(const uint8_t *image);
 extern void (*btc_vendor_release)(void);
 
 /* A line on the HAL debug channel: "[bt] core: <what> <value in hex>". */

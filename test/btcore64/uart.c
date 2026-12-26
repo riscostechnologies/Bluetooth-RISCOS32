@@ -431,6 +431,200 @@ static void intel_sfi_checks(void)
           btv_intel_sfi_next(&plan,&type,&data,&bytes)==0);
 }
 
+static void intel_transfer_checks(void)
+{
+    static const uint8_t done[]={0x0e,4,1,9,0xfc,0};
+    static const uint8_t rejected[]={0x0e,4,1,9,0xfc,1};
+    static const uint8_t finished[]={0xff,5,6,0,0,0,0};
+    static const uint8_t rebooted[]={0xff,1,2};
+    static const uint8_t running[]={0x0e,13,1,5,0xfc,0,0x37,0x0b,1,0x23,0,0,0,0,0};
+    static const uint8_t cold[]={0x0e,13,1,5,0xfc,0,0x37,0x0b,1,6,0,0,0,0,0};
+    uint8_t image[652]={0}, command[260];
+    btv_hci_bootstrap boot, again;
+    btv_intel_sfi plan;
+    btv_intel_transfer transfer;
+    unsigned int i;
+    uint32_t now=1;
+    image[10]=1; image[644]=0x0e; image[645]=0xfc; image[646]=5;
+    image[647]=0x11; image[648]=0x22; image[649]=0x33; image[650]=0x44;
+    btv_hci_bootstrap_start(&boot,now,0); boot.vendor=BTV_VENDOR_INTEL_NEED_IMAGE;
+    boot.intel_variant=0x0b;
+    CHECK("Intel transfer starts only with a prevalidated image",
+          btv_hci_bootstrap_intel_supply_image(&boot,&plan,image,sizeof image) &&
+          btv_intel_transfer_begin(&transfer,&boot,&plan));
+    for (i=0;i<6;i++)
+    {
+        uint8_t old_step=plan.header_step;
+        if (!btv_intel_transfer_bulk_command(&transfer,command,sizeof command) ||
+            !btv_intel_transfer_bulk_sent(&transfer)) break;
+        if (i==5 && btv_intel_transfer_interrupt(&transfer,finished,sizeof finished,++now)!=1) break;
+        if ((i&1u)==0)
+        {
+            if (btv_intel_transfer_bulk_event(&transfer,done,sizeof done,++now)!=1 ||
+                plan.header_step!=old_step ||
+                btv_intel_transfer_bulk_done(&transfer,1,++now)!=1) break;
+        }
+        else
+        {
+            if (btv_intel_transfer_bulk_done(&transfer,1,++now)!=1 ||
+                plan.header_step!=old_step ||
+                btv_intel_transfer_bulk_event(&transfer,done,sizeof done,++now)!=1) break;
+        }
+    }
+    CHECK("Intel fragment and early completion events tolerate either USB completion order",
+          i==6 && transfer.phase==BTV_INTEL_RESET_READY && transfer.result_seen);
+    CHECK("Intel reset carries the image boot address",
+          btv_intel_transfer_reset_command(&transfer,command,sizeof command)==11 &&
+          command[0]==1 && command[1]==0xfc && command[2]==8 && command[6]==1 &&
+          command[7]==0x11 && command[8]==0x22 && command[9]==0x33 && command[10]==0x44 &&
+          btv_intel_transfer_reset_sent(&transfer));
+    CHECK("Intel boot notification can precede completion of the reset transfer",
+          btv_intel_transfer_interrupt(&transfer,rebooted,sizeof rebooted,++now)==1 &&
+          transfer.phase==BTV_INTEL_WAIT_BOOT &&
+          btv_intel_transfer_reset_done(&transfer,1,++now)==1 && transfer.phase==BTV_INTEL_DONE &&
+          boot.vendor==BTV_VENDOR_INTEL_VERSION && boot.intel_attempted);
+    again=boot; again.started=1; again.changed=350000;
+    btv_hci_bootstrap_tick(&again,350001);
+    CHECK("long Intel downloads retain their timeout allowance after boot",
+          again.stage==BTV_BOOT_RESET && again.error==BTV_BOOT_NO_ERROR);
+    CHECK("Intel firmware is queried again after boot",
+          btv_hci_bootstrap_command(&boot,command,sizeof command)==4 &&
+          btv_hci_bootstrap_sent(&boot,++now));
+    again=boot;
+    CHECK("Intel adapter remaining in bootloader cannot repeat the download indefinitely",
+          btv_hci_bootstrap_event(&again,cold,sizeof cold,++now)<0 &&
+          again.error==BTV_BOOT_CONTROLLER_ERROR);
+    CHECK("Intel operational firmware can request board configuration",
+          btv_hci_bootstrap_event(&boot,running,sizeof running,++now)==1 &&
+          boot.vendor==BTV_VENDOR_INTEL_NEED_CONFIG);
+    {
+        static const uint8_t config[]={3,0x11,0x22,0x33, 2,0x44,0x55};
+        static const uint8_t bad[]={2,0x11};
+        static const uint8_t config_done[]={0x0e,4,1,0x8b,0xfc,0};
+        again=boot;
+        CHECK("absent optional Intel board configuration can be skipped",
+              btv_hci_bootstrap_intel_config(&again,NULL,0) && again.vendor==BTV_VENDOR_VERSION);
+        again=boot;
+        CHECK("truncated Intel board configuration is rejected before sending",
+              !btv_hci_bootstrap_intel_config(&again,bad,sizeof bad) && again.error==BTV_BOOT_FIRMWARE_ERROR);
+        CHECK("Intel board configuration validates before sending",
+              btv_hci_bootstrap_intel_config(&boot,config,sizeof config));
+        CHECK("Intel DDC record includes its length byte and complete payload",
+              btv_hci_bootstrap_command(&boot,command,sizeof command)==7 && command[0]==0x8b &&
+              command[1]==0xfc && command[2]==4 && memcmp(command+3,config,4)==0 &&
+              btv_hci_bootstrap_sent(&boot,++now) &&
+              btv_hci_bootstrap_event(&boot,config_done,sizeof config_done,++now)==1);
+        CHECK("each Intel DDC record is acknowledged before ordinary discovery",
+              btv_hci_bootstrap_command(&boot,command,sizeof command)==6 &&
+              command[2]==3 && memcmp(command+3,config+4,3)==0 &&
+              btv_hci_bootstrap_sent(&boot,++now) &&
+              btv_hci_bootstrap_event(&boot,config_done,sizeof config_done,++now)==1 &&
+              boot.vendor==BTV_VENDOR_VERSION);
+    }
+
+    btv_hci_bootstrap_start(&boot,1,0); boot.vendor=BTV_VENDOR_INTEL_NEED_IMAGE;
+    boot.intel_variant=0x0b;
+    (void)btv_hci_bootstrap_intel_supply_image(&boot,&plan,image,sizeof image);
+    (void)btv_intel_transfer_begin(&transfer,&boot,&plan);
+    (void)btv_intel_transfer_bulk_command(&transfer,command,sizeof command);
+    (void)btv_intel_transfer_bulk_sent(&transfer);
+    CHECK("Intel fragment rejection stops the download",
+          btv_intel_transfer_bulk_event(&transfer,rejected,sizeof rejected,2)<0 &&
+          transfer.phase==BTV_INTEL_FAILED && boot.stage==BTV_BOOT_FAILED);
+
+    btv_hci_bootstrap_start(&boot,1,0); boot.vendor=BTV_VENDOR_INTEL_NEED_IMAGE;
+    boot.intel_variant=0x0b;
+    (void)btv_hci_bootstrap_intel_supply_image(&boot,&plan,image,sizeof image);
+    (void)btv_intel_transfer_begin(&transfer,&boot,&plan);
+    for(i=0;i<6;i++)
+    {
+        if (!btv_intel_transfer_bulk_command(&transfer,command,sizeof command) ||
+            !btv_intel_transfer_bulk_sent(&transfer) ||
+            btv_intel_transfer_bulk_done(&transfer,1,2+i*2)!=1 ||
+            btv_intel_transfer_bulk_event(&transfer,done,sizeof done,3+i*2)!=1) break;
+    }
+    CHECK("Intel download waits for a later completion event",
+          i==6 && transfer.phase==BTV_INTEL_WAIT_RESULT &&
+          btv_intel_transfer_reset_command(&transfer,command,sizeof command)==0 &&
+          btv_intel_transfer_interrupt(&transfer,finished,sizeof finished,15)==1 &&
+          transfer.phase==BTV_INTEL_RESET_READY);
+}
+
+static void intel_firmware_selection(void)
+{
+    static const uint8_t legacy[] = {0x0e,13,1,0x05,0xfc,0,0x37,0x0b,1,6,2,0,0,0,0};
+    static const uint8_t legacy_other[] = {0x0e,13,1,0x05,0xfc,0,0x37,0x13,32,6,4,0,0,0,0};
+    static const uint8_t modern[] = {0x0e,31,1,0x05,0xfc,0,
+        0x10,4,0x20,0x05,0,1, 0x11,4,0x10,4,0,0, 0x12,4,0,0x37,0x17,0,
+        0x1c,1,1, 0x2e,1,0, 0x2f,1,1};
+    uint8_t params[28]={0x0e,26,1,0x0d,0xfc,0}, modified[sizeof modern];
+    uint8_t image[652]={0}, command[260];
+    char name[48];
+    btv_hci_bootstrap boot, started, copy;
+    btv_intel_sfi plan;
+    btv_hci_bootstrap_start(&boot,1,0);
+    CHECK("Intel download requires explicit transport support",
+          btv_hci_bootstrap_intel_enable_download(&boot) && btv_hci_bootstrap_intel_probe(&boot) &&
+          btv_hci_bootstrap_command(&boot,command,sizeof command)==4 && btv_hci_bootstrap_sent(&boot,2));
+    started=boot;
+    CHECK("legacy Intel bootloader requests boot parameters before selecting firmware",
+          btv_hci_bootstrap_event(&boot,legacy,sizeof legacy,3)==1 &&
+          boot.vendor==BTV_VENDOR_INTEL_PARAMS &&
+          btv_hci_bootstrap_command(&boot,command,sizeof command)==3 &&
+          command[0]==0x0d && command[1]==0xfc && btv_hci_bootstrap_sent(&boot,4));
+    copy=boot; params[9]=5;
+    CHECK("truncated Intel boot parameters cannot select firmware",
+          btv_hci_bootstrap_event(&copy,params,sizeof params-1,5)<0 && copy.stage==BTV_BOOT_FAILED);
+    copy=boot; params[26]=1;
+    CHECK("unsupported Intel acknowledgement mode fails before firmware transfer",
+          btv_hci_bootstrap_event(&copy,params,sizeof params,5)<0 &&
+          copy.error==BTV_BOOT_INTEL_FIRMWARE_REQUIRED);
+    params[26]=0;
+    CHECK("legacy Intel firmware uses the reported device revision",
+          btv_hci_bootstrap_event(&boot,params,sizeof params,5)==1 &&
+          boot.vendor==BTV_VENDOR_INTEL_NEED_IMAGE && boot.intel_device_revision==5 &&
+          btv_hci_intel_firmware_leaf(&boot,name,sizeof name) && strcmp(name,"ibt_11_5_sfi")==0);
+    CHECK("Intel firmware aliases resolve only exact upstream mappings",
+          strcmp(btv_hci_intel_firmware_alias("ibt_19_32_4_sfi"),"ibt_19_0_4_sfi")==0 &&
+          strcmp(btv_hci_intel_firmware_alias("ibt_19_32_4_ddc"),"ibt_19_0_4_ddc")==0 &&
+          strcmp(btv_hci_intel_firmware_alias("ibt_0040_1050_sfi"),"ibt_0040_0041_sfi")==0 &&
+          strcmp(btv_hci_intel_firmware_alias("ibt_19_32_40_sfi"),"ibt_19_32_40_sfi")==0);
+    strcpy(name,"unchanged");
+    CHECK("short Intel firmware name buffer remains unchanged",
+          !btv_hci_intel_firmware_leaf(&boot,name,5) && strcmp(name,"unchanged")==0);
+    image[10]=1; image[644]=0x0e; image[645]=0xfc; image[646]=5;
+    image[647]=0x11; image[648]=0x22; image[649]=0x33; image[650]=0x44;
+    copy=boot;
+    CHECK("missing Intel image fails before transfer",
+          !btv_hci_bootstrap_intel_supply_image(&copy,&plan,NULL,0) &&
+          copy.error==BTV_BOOT_FIRMWARE_ERROR && copy.stage==BTV_BOOT_FAILED);
+    CHECK("selected Intel image enters the bulk transfer stage",
+          btv_hci_bootstrap_intel_supply_image(&boot,&plan,image,sizeof image) &&
+          boot.vendor==BTV_VENDOR_INTEL_TRANSFER && plan.boot_param==0x44332211u &&
+          btv_hci_bootstrap_command(&boot,command,sizeof command)==0 &&
+          btv_intel_sfi_command(&plan,command,sizeof command)==132);
+    boot=started;
+    CHECK("other legacy Intel revisions select by hardware and firmware revisions",
+          btv_hci_bootstrap_event(&boot,legacy_other,sizeof legacy_other,3)==1 &&
+          btv_hci_bootstrap_command(&boot,command,sizeof command)==3 &&
+          btv_hci_bootstrap_sent(&boot,4) &&
+          btv_hci_bootstrap_event(&boot,params,sizeof params,5)==1 &&
+          btv_hci_intel_firmware_leaf(&boot,name,sizeof name) && strcmp(name,"ibt_19_32_4_sfi")==0);
+    boot=started;
+    CHECK("newer Intel firmware uses both reported top identifiers",
+          btv_hci_bootstrap_event(&boot,modern,sizeof modern,3)==1 &&
+          boot.vendor==BTV_VENDOR_INTEL_NEED_IMAGE && boot.intel_engine==1 &&
+          btv_hci_intel_firmware_leaf(&boot,name,sizeof name) && strcmp(name,"ibt_0152_0041_sfi")==0);
+    memcpy(modified,modern,sizeof modified); modified[32]=2; boot=started;
+    CHECK("unknown Intel authentication engine cannot select a firmware image",
+          btv_hci_bootstrap_event(&boot,modified,sizeof modified,3)<0 &&
+          boot.error==BTV_BOOT_INTEL_FIRMWARE_REQUIRED);
+    memcpy(modified,modern,sizeof modified); modified[1]=28; boot=started;
+    CHECK("missing Intel download fields cannot be guessed",
+          btv_hci_bootstrap_event(&boot,modified,sizeof modified-3,3)<0 &&
+          boot.error==BTV_BOOT_INTEL_FIRMWARE_REQUIRED);
+}
+
 static void intel_bootstrap(void)
 {
     static const uint8_t operational[] = {0x0e,13,1,0x05,0xfc,0,0x37,0x0b,1,0x23,0,0,0,0,0};
@@ -806,6 +1000,8 @@ int main(void)
     realtek_v2_checks();
     realtek_v2_bootstrap();
     intel_bootstrap();
+    intel_firmware_selection();
+    intel_transfer_checks();
     intel_sfi_checks();
     realtek_fragments(252u, 1u);
     realtek_fragments(252u * 130u + 7u, 1u);

@@ -33,6 +33,7 @@
  * command queues and blocking initialization with one outstanding command.
  * It does not yet port link management, packet masks or the rest of HCI. */
 #include "hci_bootstrap.h"
+#include <stdio.h>
 #include "hci_frame.h"
 #include <string.h>
 
@@ -227,10 +228,10 @@ void btv_hci_bootstrap_start(btv_hci_bootstrap *boot, uint32_t now, int power_up
 
 void btv_hci_bootstrap_tick(btv_hci_bootstrap *boot, uint32_t now)
 {
-    /* Large vendor patches can require hundreds of acknowledged transfers.
-     * Keep the five-second inactivity limit, but allow the whole download
-     * enough time on slower machines. */
-    uint32_t total_limit = boot->patch_bytes != 0 ? 300000u : 30000u;
+    /* Intel images can require thousands of acknowledged transfers. Keep
+     * the five-second inactivity limit, but allow more time overall. */
+    uint32_t total_limit = (boot->vendor == BTV_VENDOR_INTEL_TRANSFER || boot->intel_attempted) ? 900000u :
+                           boot->patch_bytes != 0 ? 300000u : 30000u;
     if (boot->stage < BTV_BOOT_DISCOVERED &&
         ((uint32_t)(now - boot->changed) >= 5000u ||
          (uint32_t)(now - boot->started) >= total_limit))
@@ -286,11 +287,21 @@ int btv_hci_bootstrap_intel_probe(btv_hci_bootstrap *boot)
     return 1;
 }
 
+int btv_hci_bootstrap_intel_enable_download(btv_hci_bootstrap *boot)
+{
+    if (boot->stage != BTV_BOOT_RESET || boot->awaiting ||
+        (boot->vendor != BTV_VENDOR_NONE && boot->vendor != BTV_VENDOR_INTEL_VERSION)) return 0;
+    boot->intel_download_enabled = 1;
+    return 1;
+}
+
 /* Intel returns either a ten-byte fixed version or status plus TLVs. Never
  * infer operational state from a missing, malformed or duplicate field. */
 static int intel_version(btv_hci_bootstrap *boot, const uint8_t *data, size_t n)
 {
-    uint8_t image = 0, variant = 0, have_image = 0, have_chip = 0;
+    uint8_t image = 0, variant = 0, fields = 0, hw_rev = 0, fw_rev = 0;
+    uint8_t engine = 0, limited = 0, tlv = 0;
+    uint32_t cnvi = 0, cnvr = 0;
     size_t at = 1;
     if (n == 10 && data[1] == 0x37u)
     {
@@ -300,9 +311,11 @@ static int intel_version(btv_hci_bootstrap *boot, const uint8_t *data, size_t n)
             variant != 0x13u && variant != 0x14u) return 0;
         image = data[4] == 0x23u ? 3u : data[4] == 0x06u ? 1u : 0u;
         if (!image) return 0;
+        hw_rev = data[3]; fw_rev = data[5];
     }
     else
     {
+        tlv = 1;
         while (at < n)
         {
             uint8_t type, length;
@@ -311,22 +324,297 @@ static int intel_version(btv_hci_bootstrap *boot, const uint8_t *data, size_t n)
             if ((size_t)length > n - at) return 0;
             if (type == 0x12u)
             {
-                if (have_chip || length != 4 || data[at + 1] != 0x37u) return 0;
+                if ((fields & 1u) || length != 4 || data[at + 1] != 0x37u) return 0;
                 variant = data[at + 2] & 0x3fu;
-                have_chip = 1;
+                fields |= 1u;
             }
             else if (type == 0x1cu)
             {
-                if (have_image || length != 1) return 0;
+                if ((fields & 2u) || length != 1) return 0;
                 image = data[at];
-                have_image = 1;
+                fields |= 2u;
+            }
+            else if (type == 0x10u || type == 0x11u)
+            {
+                uint8_t bit = type == 0x10u ? 4u : 8u;
+                if ((fields & bit) || length != 4) return 0;
+                if (type == 0x10u) cnvi = read32(data + at);
+                else cnvr = read32(data + at);
+                fields |= bit;
+            }
+            else if (type == 0x2eu || type == 0x2fu)
+            {
+                uint8_t bit = type == 0x2eu ? 16u : 32u;
+                if ((fields & bit) || length != 1) return 0;
+                if (type == 0x2eu) limited = data[at];
+                else engine = data[at];
+                fields |= bit;
             }
             at += length;
         }
-        if (!have_chip || !have_image || (image != 1u && image != 3u)) return 0;
+        if ((fields & 3u) != 3u || (image != 1u && image != 3u)) return 0;
     }
     boot->intel_variant = variant;
     boot->intel_image = image;
+    boot->intel_hw_revision = hw_rev;
+    boot->intel_fw_revision = fw_rev;
+    boot->intel_tlv = tlv;
+    boot->intel_fields = fields;
+    boot->intel_cnvi_top = cnvi;
+    boot->intel_cnvr_top = cnvr;
+    boot->intel_limited = limited;
+    boot->intel_engine = engine;
+    return 1;
+}
+
+static uint16_t intel_top_id(uint32_t value)
+{
+    return (uint16_t)(((value & 0x0f000000u) >> 16) |
+                      ((value & 0x0000000fu) << 12) |
+                      ((value & 0x00000ff0u) >> 4));
+}
+
+const char *btv_hci_intel_firmware_alias(const char *leaf)
+{
+    static const char *const quasar[] = {
+        "ibt_19_0_0", "ibt_19_0_1", "ibt_19_0_3", "ibt_19_16_4",
+        "ibt_19_32_0", "ibt_19_32_1", "ibt_19_32_4", "ibt_19_240_1", "ibt_19_240_4"
+    };
+    unsigned int i;
+    if (leaf == NULL) return NULL;
+    for (i = 0; i < sizeof quasar / sizeof quasar[0]; ++i)
+    {
+        size_t n = strlen(quasar[i]);
+        if (strncmp(leaf, quasar[i], n) != 0) continue;
+        if (strcmp(leaf + n, "_sfi") == 0) return "ibt_19_0_4_sfi";
+        if (strcmp(leaf + n, "_ddc") == 0) return "ibt_19_0_4_ddc";
+    }
+    if (strcmp(leaf,"ibt_0040_1050_sfi")==0 || strcmp(leaf,"ibt_0040_4150_sfi")==0)
+        return "ibt_0040_0041_sfi";
+    if (strcmp(leaf,"ibt_0040_1050_ddc")==0 || strcmp(leaf,"ibt_0040_4150_ddc")==0)
+        return "ibt_0040_0041_ddc";
+    return leaf;
+}
+
+int btv_hci_intel_firmware_leaf(const btv_hci_bootstrap *boot, char *output, size_t capacity)
+{
+    char name[48];
+    int length;
+    if (boot == NULL || output == NULL || boot->vendor != BTV_VENDOR_INTEL_NEED_IMAGE)
+        return 0;
+    if (boot->intel_tlv)
+        length = snprintf(name, sizeof name, "ibt_%04x_%04x_sfi",
+                          (unsigned)intel_top_id(boot->intel_cnvi_top),
+                          (unsigned)intel_top_id(boot->intel_cnvr_top));
+    else if (boot->intel_variant == 0x0bu || boot->intel_variant == 0x0cu)
+        length = snprintf(name, sizeof name, "ibt_%u_%u_sfi",
+                          (unsigned)boot->intel_variant, (unsigned)boot->intel_device_revision);
+    else
+        length = snprintf(name, sizeof name, "ibt_%u_%u_%u_sfi",
+                          (unsigned)boot->intel_variant, (unsigned)boot->intel_hw_revision,
+                          (unsigned)boot->intel_fw_revision);
+    if (length < 0 || (size_t)length >= sizeof name || (size_t)length >= capacity) return 0;
+    memcpy(output, name, (size_t)length + 1u);
+    return 1;
+}
+
+int btv_hci_bootstrap_intel_supply_image(btv_hci_bootstrap *boot, btv_intel_sfi *plan,
+                                        const uint8_t *image, size_t bytes)
+{
+    if (boot == NULL || plan == NULL || boot->vendor != BTV_VENDOR_INTEL_NEED_IMAGE ||
+        boot->awaiting) return 0;
+    if (bytes > UINT32_MAX || !btv_intel_sfi_open(plan, image, bytes,
+                                                   boot->intel_variant, boot->intel_engine))
+    {
+        (void)fail(boot, BTV_BOOT_FIRMWARE_ERROR, 0);
+        return 0;
+    }
+    boot->patch_bytes = (uint32_t)bytes;
+    boot->vendor = BTV_VENDOR_INTEL_TRANSFER;
+    return 1;
+}
+
+int btv_hci_bootstrap_intel_config(btv_hci_bootstrap *boot, const uint8_t *data, size_t bytes)
+{
+    size_t at = 0;
+    if (boot == NULL || boot->vendor != BTV_VENDOR_INTEL_NEED_CONFIG || boot->awaiting)
+        return 0;
+    if (data == NULL && bytes == 0)
+    {
+        boot->vendor = BTV_VENDOR_VERSION;
+        return 1;
+    }
+    if (data == NULL || bytes == 0 || bytes > UINT32_MAX) goto invalid;
+    while (at < bytes)
+    {
+        size_t record = (size_t)data[at] + 1u;
+        /* The payload includes a two-byte DDC identifier. */
+        if (record < 3u || record > 255u || record > bytes - at) goto invalid;
+        at += record;
+    }
+    boot->intel_config = data;
+    boot->intel_config_bytes = (uint32_t)bytes;
+    boot->intel_config_offset = 0;
+    boot->vendor = BTV_VENDOR_INTEL_CONFIG;
+    return 1;
+invalid:
+    (void)fail(boot, BTV_BOOT_FIRMWARE_ERROR, 0);
+    return 0;
+}
+
+static int intel_transfer_fail(btv_intel_transfer *transfer, unsigned int reason, uint8_t status)
+{
+    transfer->phase = BTV_INTEL_FAILED;
+    return fail(transfer->boot, reason, status);
+}
+
+int btv_intel_transfer_begin(btv_intel_transfer *transfer, btv_hci_bootstrap *boot,
+                             btv_intel_sfi *plan)
+{
+    if (transfer == NULL || boot == NULL || plan == NULL || plan->image == NULL ||
+        plan->header_step != 0 || plan->staged || plan->ready != 0 || plan->send != plan->scan ||
+        boot->vendor != BTV_VENDOR_INTEL_TRANSFER || boot->stage != BTV_BOOT_RESET) return 0;
+    memset(transfer, 0, sizeof *transfer);
+    transfer->boot = boot;
+    transfer->plan = plan;
+    transfer->phase = BTV_INTEL_SEND;
+    return 1;
+}
+
+size_t btv_intel_transfer_bulk_command(btv_intel_transfer *transfer, uint8_t *output, size_t capacity)
+{
+    if (transfer == NULL || transfer->phase != BTV_INTEL_SEND || transfer->submitted) return 0;
+    return btv_intel_sfi_command(transfer->plan, output, capacity);
+}
+
+int btv_intel_transfer_bulk_sent(btv_intel_transfer *transfer)
+{
+    if (transfer == NULL || transfer->phase != BTV_INTEL_SEND || transfer->submitted ||
+        !transfer->plan->staged) return 0;
+    transfer->submitted = 1;
+    transfer->usb_done = transfer->acknowledged = 0;
+    return 1;
+}
+
+static int intel_fragment_complete(btv_intel_transfer *transfer, uint32_t now)
+{
+    uint8_t type;
+    const uint8_t *data;
+    size_t bytes;
+    int next;
+    if (!transfer->usb_done || !transfer->acknowledged) return 1;
+    if (!btv_intel_sfi_ack(transfer->plan))
+        return intel_transfer_fail(transfer, BTV_BOOT_BAD_EVENT, 0);
+    transfer->submitted = transfer->usb_done = transfer->acknowledged = 0;
+    transfer->boot->changed = now;
+    next = btv_intel_sfi_next(transfer->plan, &type, &data, &bytes);
+    if (next < 0) return intel_transfer_fail(transfer, BTV_BOOT_FIRMWARE_ERROR, 0);
+    if (next == 0)
+        transfer->phase = transfer->result_seen ? BTV_INTEL_RESET_READY : BTV_INTEL_WAIT_RESULT;
+    return 1;
+}
+
+int btv_intel_transfer_bulk_done(btv_intel_transfer *transfer, int ok, uint32_t now)
+{
+    if (transfer == NULL || transfer->phase != BTV_INTEL_SEND || !transfer->submitted ||
+        transfer->usb_done) return 0;
+    if (!ok) return intel_transfer_fail(transfer, BTV_BOOT_TRANSPORT_ERROR, 0);
+    transfer->usb_done = 1;
+    transfer->boot->changed = now;
+    return intel_fragment_complete(transfer, now);
+}
+
+int btv_intel_transfer_bulk_event(btv_intel_transfer *transfer, const uint8_t *event,
+                                  size_t bytes, uint32_t now)
+{
+    btv_intel_sfi candidate;
+    int result;
+    if (transfer == NULL || transfer->phase != BTV_INTEL_SEND || !transfer->submitted ||
+        transfer->acknowledged) return 0;
+    candidate = *transfer->plan;
+    result = btv_intel_sfi_ack_event(&candidate, event, bytes);
+    if (result < 0) return intel_transfer_fail(transfer, BTV_BOOT_BAD_EVENT, 0);
+    if (result == 0) return 0;
+    transfer->acknowledged = 1;
+    transfer->boot->changed = now;
+    return intel_fragment_complete(transfer, now);
+}
+
+static void intel_boot_complete(btv_intel_transfer *transfer, uint32_t now)
+{
+    if (!transfer->usb_done || !transfer->boot_seen) return;
+    transfer->phase = BTV_INTEL_DONE;
+    transfer->boot->vendor = BTV_VENDOR_INTEL_VERSION;
+    transfer->boot->intel_attempted = 1;
+    transfer->boot->awaiting = 0;
+    transfer->boot->changed = now;
+}
+
+int btv_intel_transfer_interrupt(btv_intel_transfer *transfer, const uint8_t *event,
+                                  size_t bytes, uint32_t now)
+{
+    size_t expected;
+    if (transfer == NULL || event == NULL || transfer->phase == BTV_INTEL_DONE ||
+        transfer->phase == BTV_INTEL_FAILED) return -1;
+    if (btv_hci_frame_size(BTV_HCI_EVENT, event, bytes, 255, &expected) != BTV_HCI_COMPLETE ||
+        expected != bytes) return intel_transfer_fail(transfer, BTV_BOOT_BAD_EVENT, 0);
+    if (event[0] == 0x10)
+        return intel_transfer_fail(transfer, bytes == 3 ? BTV_BOOT_HARDWARE_ERROR : BTV_BOOT_BAD_EVENT,
+                                   bytes == 3 ? event[2] : 0);
+    if (event[0] != 0xff || bytes < 3) return 0;
+    if (event[2] == 0x06)
+    {
+        if (bytes != 7 || (transfer->phase != BTV_INTEL_SEND && transfer->phase != BTV_INTEL_WAIT_RESULT))
+            return intel_transfer_fail(transfer, BTV_BOOT_BAD_EVENT, 0);
+        if (event[3] != 0 || event[6] != 0)
+            return intel_transfer_fail(transfer, BTV_BOOT_CONTROLLER_ERROR, event[3] ? event[3] : event[6]);
+        if (transfer->result_seen || (transfer->phase == BTV_INTEL_SEND &&
+            (!transfer->submitted || transfer->plan->staged_type != 1 ||
+             transfer->plan->staged_offset + transfer->plan->staged_bytes != transfer->plan->bytes)))
+            return intel_transfer_fail(transfer, BTV_BOOT_BAD_EVENT, 0);
+        transfer->result_seen = 1;
+        transfer->boot->changed = now;
+        if (transfer->phase == BTV_INTEL_WAIT_RESULT) transfer->phase = BTV_INTEL_RESET_READY;
+        return 1;
+    }
+    if (event[2] == 0x02 && transfer->phase == BTV_INTEL_WAIT_BOOT)
+    {
+        if (transfer->boot_seen) return intel_transfer_fail(transfer, BTV_BOOT_BAD_EVENT, 0);
+        transfer->boot_seen = 1;
+        transfer->boot->changed = now;
+        intel_boot_complete(transfer, now);
+        return 1;
+    }
+    return 0;
+}
+
+size_t btv_intel_transfer_reset_command(btv_intel_transfer *transfer, uint8_t *output,
+                                         size_t capacity)
+{
+    uint8_t params[8] = {0,0,0,1,0,0,0,0};
+    uint32_t address;
+    if (transfer == NULL || transfer->phase != BTV_INTEL_RESET_READY) return 0;
+    address = transfer->plan->boot_param;
+    params[4] = (uint8_t)address; params[5] = (uint8_t)(address >> 8);
+    params[6] = (uint8_t)(address >> 16); params[7] = (uint8_t)(address >> 24);
+    return btv_hci_command(output, capacity, 0xfc01u, params, sizeof params);
+}
+
+int btv_intel_transfer_reset_sent(btv_intel_transfer *transfer)
+{
+    if (transfer == NULL || transfer->phase != BTV_INTEL_RESET_READY) return 0;
+    transfer->phase = BTV_INTEL_WAIT_BOOT;
+    transfer->usb_done = transfer->boot_seen = 0;
+    return 1;
+}
+
+int btv_intel_transfer_reset_done(btv_intel_transfer *transfer, int ok, uint32_t now)
+{
+    if (transfer == NULL || transfer->phase != BTV_INTEL_WAIT_BOOT || transfer->usb_done) return 0;
+    if (!ok) return intel_transfer_fail(transfer, BTV_BOOT_TRANSPORT_ERROR, 0);
+    transfer->usb_done = 1;
+    transfer->boot->changed = now;
+    intel_boot_complete(transfer, now);
     return 1;
 }
 
@@ -397,6 +685,13 @@ static size_t vendor_command(const btv_hci_bootstrap *boot, uint8_t *output,
         static const uint8_t parameter = 0xff;
         return btv_hci_command(output, capacity, 0xfc05u, &parameter, 1);
     }
+    if (boot->vendor == BTV_VENDOR_INTEL_PARAMS)
+        return btv_hci_command(output, capacity, 0xfc0du, NULL, 0);
+    if (boot->vendor == BTV_VENDOR_INTEL_CONFIG)
+    {
+        const uint8_t *record = boot->intel_config + boot->intel_config_offset;
+        return btv_hci_command(output, capacity, 0xfc8bu, record, (size_t)record[0] + 1u);
+    }
     if (boot->vendor == BTV_VENDOR_ROM)
         return btv_hci_command(output, capacity, 0xfc6du, NULL, 0);
     if (boot->vendor == BTV_VENDOR_SECURITY)
@@ -421,7 +716,9 @@ size_t btv_hci_bootstrap_command(const btv_hci_bootstrap *boot, uint8_t *output,
 {
     if (boot->stage >= BTV_BOOT_DISCOVERED || boot->awaiting || (!boot->scheduler_owned && boot->credits == 0))
         return 0;
-    if (boot->vendor == BTV_VENDOR_NEED_PATCH) return 0;
+    if (boot->vendor == BTV_VENDOR_NEED_PATCH || boot->vendor == BTV_VENDOR_INTEL_NEED_IMAGE ||
+        boot->vendor == BTV_VENDOR_INTEL_NEED_CONFIG ||
+        boot->vendor == BTV_VENDOR_INTEL_TRANSFER) return 0;
     if (boot->vendor != BTV_VENDOR_NONE)
         return vendor_command(boot, output, capacity);
     return btv_hci_command(output, capacity, opcodes[boot->stage],
@@ -448,6 +745,8 @@ static int vendor_event(btv_hci_bootstrap *boot, const uint8_t *packet,
 {
     uint16_t expected = boot->vendor == BTV_VENDOR_VERSION ? 0x1001u :
                         boot->vendor == BTV_VENDOR_INTEL_VERSION ? 0xfc05u :
+                        boot->vendor == BTV_VENDOR_INTEL_PARAMS ? 0xfc0du :
+                        boot->vendor == BTV_VENDOR_INTEL_CONFIG ? 0xfc8bu :
                         boot->vendor == BTV_VENDOR_ROM ? 0xfc6du :
                         boot->vendor == BTV_VENDOR_SECURITY ? 0xfc61u : 0xfc20u;
     if (!boot->awaiting || opcode != expected) return 0;
@@ -461,8 +760,42 @@ static int vendor_event(btv_hci_bootstrap *boot, const uint8_t *packet,
             !intel_version(boot, packet + 5, bytes - 5))
             return fail(boot, status ? BTV_BOOT_CONTROLLER_ERROR : BTV_BOOT_BAD_EVENT, status);
         if (boot->intel_image == 1u)
+        {
+            if (boot->intel_attempted)
+                return fail(boot, BTV_BOOT_CONTROLLER_ERROR, 0);
+            if (!boot->intel_download_enabled)
+                return fail(boot, BTV_BOOT_INTEL_FIRMWARE_REQUIRED, 0);
+            if (!boot->intel_tlv)
+                boot->vendor = BTV_VENDOR_INTEL_PARAMS;
+            else if ((boot->intel_fields & 0x3fu) != 0x3fu || boot->intel_limited != 0 ||
+                     boot->intel_engine > 1 || boot->intel_variant < 0x17u)
+                return fail(boot, BTV_BOOT_INTEL_FIRMWARE_REQUIRED, 0);
+            else
+                boot->vendor = BTV_VENDOR_INTEL_NEED_IMAGE;
+            return 1;
+        }
+        boot->vendor = boot->intel_attempted ? BTV_VENDOR_INTEL_NEED_CONFIG : BTV_VENDOR_VERSION;
+        return 1;
+    case BTV_VENDOR_INTEL_PARAMS:
+        /* Status plus the complete 23-byte Intel boot-parameters record. */
+        if (packet[0] != 0x0e || status != 0 || bytes != 28)
+            return fail(boot, status ? BTV_BOOT_CONTROLLER_ERROR : BTV_BOOT_BAD_EVENT, status);
+        boot->intel_device_revision = read16(packet + 9);
+        boot->intel_limited = packet[26];
+        if (boot->intel_limited != 0)
             return fail(boot, BTV_BOOT_INTEL_FIRMWARE_REQUIRED, 0);
-        boot->vendor = BTV_VENDOR_VERSION;
+        boot->intel_engine = 0;
+        boot->vendor = BTV_VENDOR_INTEL_NEED_IMAGE;
+        return 1;
+    case BTV_VENDOR_INTEL_CONFIG:
+        if (packet[0] != 0x0e || status != 0 || bytes != 6)
+            return fail(boot, status ? BTV_BOOT_CONTROLLER_ERROR : BTV_BOOT_BAD_EVENT, status);
+        boot->intel_config_offset += (uint32_t)boot->intel_config[boot->intel_config_offset] + 1u;
+        if (boot->intel_config_offset == boot->intel_config_bytes)
+        {
+            boot->intel_config = NULL;
+            boot->vendor = BTV_VENDOR_VERSION;
+        }
         return 1;
     case BTV_VENDOR_VERSION:
         /* 0e 0c n op op status ver rev(2) lmp_ver manufacturer(2) subver(2) */

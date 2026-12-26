@@ -115,6 +115,11 @@ static uint8_t *read_file(const char *name, uint32_t *length)
                   "not a file, object type", (uint32_t)type);
         return NULL;
     }
+    if (*length == UINT32_MAX)
+    {
+        file_note("read", name, "file too large", *length);
+        return NULL;
+    }
     data = malloc(*length + 1u);
     if (data != NULL && (e = os_file_read_bounded(name, data, length)) != NULL)
     {
@@ -263,6 +268,11 @@ static int intel_usb_probe(void)
     btv_host_bridge_info info;
     return btv_host_bridge_is_usb() && btv_host_bridge_inspect(&info) &&
            btv_hci_intel_usb(info.vendor, info.product);
+}
+
+static const uint8_t *intel_firmware_load(const char *leaf, uint32_t *bytes)
+{
+    return read_firmware(btv_hci_intel_firmware_alias(leaf), bytes);
 }
 
 /* Saves a file under Choices:Bluetooth (the directory made first with
@@ -834,6 +844,8 @@ void btm_init(void *pw)
     btc_vendor_needs_security = vendor_needs_security;
     btc_vendor_requires_rom = vendor_requires_rom;
     btc_intel_usb_probe = intel_usb_probe;
+    btc_intel_firmware = intel_firmware_load;
+    btc_intel_firmware_release = btm_firmware_free;
     btc_vendor_release = release_vendor_patch;
     btp_a2dp_set_idle(0);   /* see BTUI_IDLE_DEFAULT */
     memset(&core, 0, sizeof(core));

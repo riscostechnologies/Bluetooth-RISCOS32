@@ -2264,7 +2264,61 @@ const uint8_t *(*btc_vendor_patch)(uint8_t, uint16_t, uint16_t, uint8_t, uint8_t
 int (*btc_vendor_needs_security)(uint8_t, uint16_t, uint16_t);
 int (*btc_vendor_requires_rom)(uint8_t, uint16_t, uint16_t);
 int (*btc_intel_usb_probe)(void);
+const uint8_t *(*btc_intel_firmware)(const char *, uint32_t *);
+void (*btc_intel_firmware_release)(const uint8_t *);
 void (*btc_vendor_release)(void);
+
+static void intel_release(btc_core *core)
+{
+    if (core->intel_image_owned && btc_intel_firmware_release != 0)
+        btc_intel_firmware_release(core->intel_plan.image);
+    core->intel_image_owned = 0;
+    core->intel_plan.image = NULL;
+    if (core->intel_config_owned != NULL && btc_intel_firmware_release != NULL)
+        btc_intel_firmware_release(core->intel_config_owned);
+    core->intel_config_owned = NULL;
+}
+
+static void intel_pump(btc_core *core)
+{
+    uint8_t command[260];
+    uint32_t ticket = 0, ignored;
+    size_t bytes;
+    int result;
+    if (core->intel_transfer.phase == BTV_INTEL_DONE)
+    {
+        intel_release(core);
+        core->intel_active = 0;
+        btv_hci_stream_init(&core->acl_stream, BTV_HCI_ACL,
+                            core->acl_stream_storage, sizeof(core->acl_stream_storage));
+        return;
+    }
+    if (core->command_ticket != 0) return;
+    if (core->intel_transfer.phase == BTV_INTEL_SEND && !core->intel_transfer.submitted)
+    {
+        bytes = btv_intel_transfer_bulk_command(&core->intel_transfer, command, sizeof command);
+        if (bytes == 0) { fail(core, 0x0400u | BTV_BOOT_FIRMWARE_ERROR); return; }
+        result = btv_host_bridge_submit(BTV_HOST_BRIDGE_ACL_OUT, command, (uint32_t)bytes,
+                                        0, &ticket, &ignored);
+        if (result == BTV_HOST_BRIDGE_BUSY) return;
+        if (result != BTV_HOST_BRIDGE_OK || !btv_intel_transfer_bulk_sent(&core->intel_transfer))
+        { fail(core, 0x0400u | BTV_BOOT_TRANSPORT_ERROR); return; }
+        core->command_ticket = ticket;
+        core->intel_output_kind = 1;
+    }
+    else if (core->intel_transfer.phase == BTV_INTEL_RESET_READY)
+    {
+        bytes = btv_intel_transfer_reset_command(&core->intel_transfer, command, sizeof command);
+        if (bytes == 0) { fail(core, 0x0400u | BTV_BOOT_FIRMWARE_ERROR); return; }
+        result = btv_host_bridge_submit(BTV_HOST_BRIDGE_COMMAND, command, (uint32_t)bytes,
+                                        0, &ticket, &ignored);
+        if (result == BTV_HOST_BRIDGE_BUSY) return;
+        if (result != BTV_HOST_BRIDGE_OK || !btv_intel_transfer_reset_sent(&core->intel_transfer))
+        { fail(core, 0x0400u | BTV_BOOT_TRANSPORT_ERROR); return; }
+        core->command_ticket = ticket;
+        core->intel_output_kind = 2;
+    }
+}
 
 static void boot_pump(btc_core *core)
 {
@@ -2277,6 +2331,59 @@ static void boot_pump(btc_core *core)
     {
         if (btc_vendor_release != 0) btc_vendor_release();
         fail(core, 0x0400u | core->boot.error);
+        return;
+    }
+    if (core->intel_config_owned != NULL && core->boot.vendor != BTV_VENDOR_INTEL_CONFIG)
+    {
+        btc_intel_firmware_release(core->intel_config_owned);
+        core->intel_config_owned = NULL;
+    }
+    if (core->boot.vendor == BTV_VENDOR_INTEL_NEED_IMAGE)
+    {
+        char leaf[48];
+        uint32_t image_bytes = 0;
+        const uint8_t *image = NULL;
+        if (btc_intel_firmware != NULL && btc_intel_firmware_release != NULL &&
+            btv_hci_intel_firmware_leaf(&core->boot, leaf, sizeof leaf))
+        {
+            size_t length = strlen(leaf);
+            if (length >= 4u)
+            {
+                memcpy(core->intel_config_leaf, leaf, length + 1u);
+                memcpy(core->intel_config_leaf + length - 4u, "_ddc", 5u);
+            }
+            image = btc_intel_firmware(leaf, &image_bytes);
+        }
+        if (image == NULL || !btv_hci_bootstrap_intel_supply_image(&core->boot,
+                                      &core->intel_plan, image, image_bytes))
+        {
+            if (image != NULL) btc_intel_firmware_release(image);
+            fail(core, 0x0400u | BTV_BOOT_FIRMWARE_ERROR);
+            return;
+        }
+        core->intel_image_owned = 1;
+        if (!btv_intel_transfer_begin(&core->intel_transfer, &core->boot, &core->intel_plan) ||
+            !btv_hci_stream_init(&core->acl_stream, BTV_HCI_EVENT,
+                                 core->acl_stream_storage, sizeof(core->acl_stream_storage)))
+        { fail(core, 0x0400u | BTV_BOOT_FIRMWARE_ERROR); return; }
+        core->intel_active = 1;
+    }
+    if (core->boot.vendor == BTV_VENDOR_INTEL_NEED_CONFIG)
+    {
+        uint32_t config_bytes = 0;
+        const uint8_t *config = core->intel_config_leaf[0] && btc_intel_firmware != NULL ?
+            btc_intel_firmware(core->intel_config_leaf, &config_bytes) : NULL;
+        if (!btv_hci_bootstrap_intel_config(&core->boot, config, config ? config_bytes : 0))
+        {
+            if (config != NULL) btc_intel_firmware_release(config);
+            fail(core, 0x0400u | BTV_BOOT_FIRMWARE_ERROR);
+            return;
+        }
+        core->intel_config_owned = config;
+    }
+    if (core->intel_active)
+    {
+        intel_pump(core);
         return;
     }
     {
@@ -2381,7 +2488,11 @@ static void transport_up(btc_core *core)
     /* With a patch provider (the module), ask whose chip it is first, so a
      * Realtek one can be sent its patch before Reset. */
     if (btc_intel_usb_probe != 0 && btc_intel_usb_probe())
+    {
+        if (btc_intel_firmware != 0 && btc_intel_firmware_release != 0)
+            btv_hci_bootstrap_intel_enable_download(&core->boot);
         btv_hci_bootstrap_intel_probe(&core->boot);
+    }
     else if (btc_vendor_patch != 0)
         btv_hci_bootstrap_vendor_probe(&core->boot);
     /* The bring-up's timeouts run from the first pump after this. */
@@ -2390,6 +2501,47 @@ static void transport_up(btc_core *core)
 }
 
 /* ---- transport polling ---------------------------------------------- */
+
+static void intel_bulk_input(btc_core *core)
+{
+    btv_host_bridge_completion *c = core->completion;
+    uint32_t ignored;
+    int result;
+    size_t offset = 0;
+    if (!core->intel_active || core->intel_transfer.phase != BTV_INTEL_SEND ||
+        !core->intel_transfer.submitted || core->intel_transfer.acknowledged) return;
+    if (core->acl_in_ticket == 0)
+    {
+        result = btv_host_bridge_submit(BTV_HOST_BRIDGE_ACL_IN, NULL, 260, 0,
+                                         &core->acl_in_ticket, &ignored);
+        if (result == BTV_HOST_BRIDGE_BUSY) return;
+        if (result != BTV_HOST_BRIDGE_OK)
+        { core->acl_in_ticket = 0; fail(core, 0x0400u | BTV_BOOT_TRANSPORT_ERROR); return; }
+    }
+    result = btv_host_bridge_poll(core->acl_in_ticket, c);
+    if (result == BTV_HOST_BRIDGE_PENDING) return;
+    core->acl_in_ticket = 0;
+    if (result != BTV_HOST_BRIDGE_OK || c->error != 0 || c->bytes == 0 || c->bytes > 260)
+    { fail(core, 0x0400u | BTV_BOOT_TRANSPORT_ERROR); return; }
+    while (offset < c->bytes)
+    {
+        size_t used = 0, frame_bytes;
+        const uint8_t *frame;
+        result = btv_hci_stream_feed(&core->acl_stream, c->data + offset,
+                                      c->bytes - offset, &used);
+        offset += used;
+        if (result == BTV_HCI_INVALID || used == 0)
+        { fail(core, 0x0400u | BTV_BOOT_BAD_EVENT); return; }
+        if (result != BTV_HCI_COMPLETE) continue;
+        frame = btv_hci_stream_packet(&core->acl_stream, &frame_bytes);
+        result = btv_intel_transfer_bulk_event(&core->intel_transfer, frame, frame_bytes, core->now);
+        (void)btv_hci_stream_take(&core->acl_stream);
+        if (result < 0)
+        { fail(core, 0x0400u | core->boot.error); return; }
+        if (result > 0 && offset < c->bytes)
+        { fail(core, 0x0400u | BTV_BOOT_BAD_EVENT); return; }
+    }
+}
 
 static void poll_transport(btc_core *core)
 {
@@ -2402,6 +2554,21 @@ static void poll_transport(btc_core *core)
         if (result != BTV_HOST_BRIDGE_PENDING)
         {
             core->command_ticket = 0;
+            if (core->intel_output_kind != 0)
+            {
+                uint8_t kind = core->intel_output_kind;
+                core->intel_output_kind = 0;
+                if (core->state == BTC_BOOTING)
+                {
+                    int ok = result == BTV_HOST_BRIDGE_OK && c->error == 0;
+                    int advanced = kind == 1 ?
+                        btv_intel_transfer_bulk_done(&core->intel_transfer, ok, core->now) :
+                        btv_intel_transfer_reset_done(&core->intel_transfer, ok, core->now);
+                    if (advanced < 0 || !ok)
+                    { fail(core, 0x0400u | BTV_BOOT_TRANSPORT_ERROR); return; }
+                }
+            }
+            else
             if (result != BTV_HOST_BRIDGE_OK || c->error != 0)
             {
                 /* Send the same command again before giving up on the
@@ -2425,6 +2592,11 @@ static void poll_transport(btc_core *core)
                 }
             }
         }
+    }
+    if (core->state == BTC_BOOTING && core->intel_active)
+    {
+        intel_bulk_input(core);
+        if (core->state == BTC_FAILED) return;
     }
     /* Drain every waiting event: during a scan, LE adverts arrive far
      * faster than one per pump, and an overflowing event buffer loses
@@ -2475,6 +2647,14 @@ static void poll_transport(btc_core *core)
             }
             if (core->state == BTC_BOOTING)
             {
+                if (core->intel_active && core->boot.vendor == BTV_VENDOR_INTEL_TRANSFER)
+                {
+                    if (btv_intel_transfer_interrupt(&core->intel_transfer, c->data,
+                                                      c->bytes, core->now) < 0)
+                        fail(core, 0x0400u | core->boot.error);
+                    if (core->state == BTC_FAILED) return;
+                    continue;
+                }
                 int intel_reply = core->boot.vendor == BTV_VENDOR_INTEL_VERSION &&
                                   core->boot.awaiting && c->bytes >= 5 &&
                                   c->data[0] == 0x0e && c->data[3] == 0x05 &&
@@ -2690,6 +2870,8 @@ static void stop_pump(btc_core *core)
             link_released(core, &core->links[index]);
     result = btv_host_bridge_close(&ignored);
     if (result == BTV_HOST_BRIDGE_PENDING) return;
+    intel_release(core);
+    core->intel_active = core->intel_output_kind = 0;
     memset(core->event_ticket, 0, sizeof(core->event_ticket));
     core->event_head = core->event_count = 0;
     core->command_ticket = 0;
