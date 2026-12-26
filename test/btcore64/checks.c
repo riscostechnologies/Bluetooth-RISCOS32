@@ -2288,7 +2288,8 @@ static void mtk_free(const uint8_t *image)
 { mtk_active_image=NULL;
   if(image==mtk_test_image) ++mtk_releases;
   else if(image==mtk_real_image && image!=NULL) {free(mtk_real_image);mtk_real_image=NULL;++mtk_releases;} }
-static int mtk_selected(void) { return 1; }
+static uint16_t mtk_usb_vendor=0x0489, mtk_usb_product=0xe0d8;
+static int mtk_selected(void) { return btv_mtk_usb(mtk_usb_vendor, mtk_usb_product); }
 static void mediatek_core_startup(void)
 {
     unsigned i;
@@ -2297,6 +2298,7 @@ static void mediatek_core_startup(void)
     mtk_test_image[104]=4; mtk_test_image[112]=4;
     memcpy(mtk_test_image+160,"TEST",4);
     fake_mtk=1; full_controller=1; fake_mtk_fault=mtk_missing=0;
+    mtk_usb_vendor=0x0489; mtk_usb_product=0xe0d8;
     fake_mtk_chip=0x7922; fake_mtk_revision=fake_mtk_flavor=0;
     mtk_expected_leaf="mtk_7922_1_1";
     mtk_loads=mtk_releases=mtk_empty_reads=mtk_reset_writes=mtk_commands=0;
@@ -2384,6 +2386,16 @@ static void mediatek_core_startup(void)
         }
         mtk_use_real=0;
     }
+    /* A reported MT7922 USB identity must select the complete guarded path. */
+    mtk_usb_vendor=0x13d3; mtk_usb_product=0x3610;
+    fake_mtk_chip=0x7922; fake_mtk_revision=fake_mtk_flavor=0;
+    mtk_expected_leaf="mtk_7922_1_1";
+    queue_head=queue_tail=sent_count=0; mtk_commands=0; mtk_empty_reads=0;
+    CHECK("MT7922 13d3:3610 starts",btc_start(&core,(struct btc_profiles *)profiles_storage,&completion,clock_ms));
+    for(i=0;i<400 && core.state!=BTC_READY && core.state!=BTC_FAILED;++i) pump(1);
+    CHECK("MT7922 13d3:3610 completes guarded simulated startup",
+          core.state==BTC_READY && mtk_commands==3 && !mtk_bad_packet && mtk_total_bytes==4);
+    btc_stop(&core); for(i=0;i<20 && core.state!=BTC_OFF;++i) pump(1);
     fake_mtk=full_controller=fake_mtk_fault=0;
     btc_mtk_usb_probe=NULL; btc_intel_firmware=NULL; btc_intel_firmware_release=NULL;
 }

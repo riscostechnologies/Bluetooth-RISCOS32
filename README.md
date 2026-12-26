@@ -1,7 +1,7 @@
 # Bluetooth for RISC OS (32-bit)
 
 A Bluetooth host stack for 32-bit RISC OS 5 that works through a USB
-Bluetooth adapter or supported built-in radios. Version 1.32 (development).
+Bluetooth adapter or supported built-in radios. Version 1.33 (development).
 
 - **Audio:** plays the computer's sound through Bluetooth speakers and
   headphones (A2DP, SBC).
@@ -69,6 +69,8 @@ experimental startup path. The bundled USBDriver does not yet provide the
 control-read interface this path requires, so these controllers are not
 supported by the current installer. The replacement driver and startup path
 have passed host simulations but still need physical RISC OS hardware tests.
+For a recognised controller, `BTReport` notes if the driver lacks the needed
+control reads and startup tries the existing firmware instead.
 See `docs/HCI-BOOTSTRAP.md` and `docs/NATIVE-USB-BACKEND.md`.
 
 Experimental Broadcom BCM20703A1 USB firmware loading is included for USB

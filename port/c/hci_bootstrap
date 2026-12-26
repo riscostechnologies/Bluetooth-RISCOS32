@@ -83,8 +83,14 @@ static uint32_t read32(const uint8_t *p)
 int btv_mtk_usb(uint16_t vendor, uint16_t product)
 {
     return (vendor == 0x0489u && (product == 0xe0d8u || product == 0xe0c8u)) ||
-           (vendor == 0x0e8du && (product == 0x7902u || product == 0x7961u)) ||
-           (vendor == 0x13d3u && product == 0x3579u);
+           (vendor == 0x04cau && product == 0x38e4u) ||
+           (vendor == 0x0e8du && (product == 0x0616u || product == 0x7902u ||
+                                  product == 0x7961u)) ||
+           (vendor == 0x13d3u && (product == 0x3567u || product == 0x3579u ||
+                                  product == 0x3585u || product == 0x3605u ||
+                                  product == 0x3606u || product == 0x3607u ||
+                                  product == 0x3610u || product == 0x3614u ||
+                                  product == 0x3615u));
 }
 
 const char *btv_mtk_firmware_leaf(uint32_t chip, uint32_t revision, uint32_t flavor)

@@ -134,14 +134,26 @@ startup waits for activation, writes the endpoint reset option and enables the
 Bluetooth function before starting standard HCI discovery. The image stays
 owned until startup completes or the transport closes.
 
-This path is gated by known USB Bluetooth identities (`0489:e0d8`, `0489:e0c8`,
-`0e8d:7902`, `0e8d:7961`, `13d3:3579`) and the extended USBDriver control-read
-capability. The identity gates are based on the [USB IDs database](https://usb-ids.gowdy.us/read/UD/0489)
-and [the MT7902 device report](https://lists.openwall.net/linux-kernel/2026/04/20/1060).
+This path is gated by these USB Bluetooth identities and the extended
+USBDriver control-read capability:
+
+* `0489:e0c8`, `0489:e0d8`, `04ca:38e4`;
+* `0e8d:0616`, `0e8d:7902`, `0e8d:7961`;
+* `13d3:3567`, `13d3:3579`, `13d3:3585`, `13d3:3605`, `13d3:3606`,
+  `13d3:3607`, `13d3:3610`, `13d3:3614` and `13d3:3615`.
+
+The identifiers are documented in the USB IDs database for
+[`0e8d:0616`](https://usb-ids.gowdy.us/read/UD/0e8d/0616) and
+[`13d3:3567`](https://usb-ids.gowdy.us/read/UD/13d3/3567),
+[MediaTek's 2024 hardware-ID submission](https://lists.infradead.org/pipermail/linux-mediatek/2024-April/078492.html),
+the [MT7902 device report](https://lists.openwall.net/linux-kernel/2026/04/20/1060),
+and the [MT7922 adapter report](https://lkml.iu.edu/2501.3/01806.html).
 The register values and revision must also match a supported image. The
 bundled USBDriver does not have the required capability, and neither the driver
 extension nor this startup path has been tested on physical RISC OS hardware.
-The current installer therefore does not provide MediaTek support.
+When that capability is absent, `BTReport` notes that the stack tried the
+controller's existing firmware. The current installer therefore does not
+provide a MediaTek firmware loader.
 
 Unmodified firmware images and the MediaTek redistribution notice are supplied
 in `desktop/firmware`. The firmware loader looks in the installed or application

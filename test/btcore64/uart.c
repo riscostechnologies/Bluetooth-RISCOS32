@@ -1546,6 +1546,52 @@ static void composite_usb_checks(void)
           btv_usb_service_decode(record, bytes + 8, 0, &result) == BTV_USB_INVALID);
 }
 
+static void mtk_composite_checks(void)
+{
+    /* Layout based on the reported 13d3:3610 MT7922: Bluetooth association
+     * has three interfaces, with a separate interrupt pair after SCO. This
+     * fixture omits the other SCO alternates, which are not used at startup. */
+    static const uint8_t config[] = {
+        9,2,116,0,3,1,0,0xe0,50,
+        8,11,0,3,0xe0,1,1,0,
+        9,4,0,0,3,0xe0,1,1,0,
+        7,5,0x81,3,16,0,1,
+        7,5,0x82,2,0,2,0,
+        7,5,0x02,2,0,2,0,
+        9,4,1,0,2,0xe0,1,1,0,
+        7,5,0x83,1,0,0,1,
+        7,5,0x03,1,0,0,1,
+        9,4,1,1,2,0xe0,1,1,0,
+        7,5,0x83,1,9,0,1,
+        7,5,0x03,1,9,0,1,
+        9,4,2,0,2,0xe0,1,1,0,
+        7,5,0x8a,3,64,0,1,
+        7,5,0x0a,3,64,0,1
+    };
+    uint8_t record[32 + 18 + sizeof config] = {0};
+    uint8_t *device = record + 32;
+    btv_usb_device result;
+    uint32_t r3, r4;
+    size_t bytes = sizeof record;
+    record[0] = (uint8_t)bytes; record[1] = (uint8_t)(bytes >> 8); record[2] = 32;
+    memcpy(record + 4, "USB456", 7);
+    record[24] = 1; record[25] = 3; record[28] = BTV_USB_SPEED_HIGH;
+    device[0] = 18; device[1] = 1; device[4] = 0xef; device[5] = 2; device[6] = 1;
+    device[8] = 0xd3; device[9] = 0x13; device[10] = 0x10; device[11] = 0x36;
+    memcpy(device + 18, config, sizeof config);
+    CHECK("reported three-interface MediaTek composite is discovered",
+          btv_usb_service_decode(record, bytes, 0, &result) == BTV_USB_READY &&
+          result.vendor == 0x13d3 && result.product == 0x3610 &&
+          btv_mtk_usb(result.vendor, result.product) && result.endpoints.composite &&
+          result.endpoints.hci_interface == 0 && result.endpoints.voice_interface == 1);
+    CHECK("MediaTek HCI endpoint roles ignore the third interface",
+          result.endpoints.event_in == 0x81 && result.endpoints.acl_in == 0x82 &&
+          result.endpoints.acl_out == 0x02 && result.endpoints.acl_in_packet == 512 &&
+          btv_usb_command_setup(&result.endpoints, 3, &r3, &r4) && r3 == 0x21 && r4 == 0x00030000);
+    CHECK("high-speed MediaTek SCO remains gated",
+          btv_usb_service_decode(record, bytes, 1, &result) == BTV_USB_UNSUPPORTED);
+}
+
 int main(void)
 {
     static struct h4_rx p;
@@ -1653,6 +1699,7 @@ int main(void)
     bcm_usb_checks();
     bcm_firmware_checks();
     composite_usb_checks();
+    mtk_composite_checks();
     realtek_checks();
     realtek_8723a_checks();
     realtek_v2_checks();

@@ -22,6 +22,49 @@ run sbc "-x c $T/sbc.c" sbc_encoder
 run uart "-x c $T/uart.c" btuartcalc usb_transport usb_service usb_stream_path rtl_firmware hci_bootstrap hci_frame hci_version
 run mtk-start "-x c $T/mtk_start.c" hci_bootstrap hci_frame hci_version
 
+# Check the actual module capability gate as well as the identity table.
+python3 - "$B" "$O/mtk-probe.c" <<'PYTEST'
+from pathlib import Path
+import sys
+source = (Path(sys.argv[1]) / 'port/c/module_core').read_text()
+probe = source[source.index('static int mtk_usb_probe(void)'):source.index('static const uint8_t *intel_firmware_load', source.index('static int mtk_usb_probe(void)'))]
+pre = r'''
+#include <assert.h>
+#include <stdint.h>
+#include <stdio.h>
+#include "hci_bootstrap.h"
+typedef struct { uint16_t vendor, product; } btv_host_bridge_info;
+static uint16_t vid, pid;
+static int inspected=1, capability=1, capability_calls, notes;
+static int btv_host_bridge_inspect(btv_host_bridge_info *info)
+{ info->vendor=vid; info->product=pid; return inspected; }
+static int btv_host_bridge_usb_control_supported(void)
+{ ++capability_calls; return capability; }
+static void btv_host_bridge_note(const char *a, const char *b)
+{ assert(a && b); ++notes; }
+'''
+post = r'''
+int main(void) {
+    static const uint16_t ids[][2]={{0x04ca,0x38e4},{0x0e8d,0x0616},
+        {0x13d3,0x3567},{0x13d3,0x3585},{0x13d3,0x3605},
+        {0x13d3,0x3606},{0x13d3,0x3607},{0x13d3,0x3610},
+        {0x13d3,0x3614},{0x13d3,0x3615}};
+    unsigned i;
+    for(i=0;i<sizeof ids/sizeof ids[0];++i) {
+        vid=ids[i][0]; pid=ids[i][1]; capability=1; assert(mtk_usb_probe());
+        capability=0; assert(!mtk_usb_probe() && notes==(int)i+1);
+    }
+    capability=1; inspected=0; capability_calls=0; assert(!mtk_usb_probe() && !capability_calls && notes==10);
+    inspected=1; vid=0x13d3; pid=0x3611; assert(!mtk_usb_probe() && !capability_calls);
+    puts("MediaTek identities remain gated by safe control-read capability");
+    return 0;
+}
+'''
+Path(sys.argv[2]).write_text(pre + probe + post)
+PYTEST
+gcc $CF -std=c99 "$O/mtk-probe.c" $(src hci_bootstrap hci_frame hci_version) -o "$O/mtk-probe"
+"$O/mtk-probe"
+
 # Exercise the actual Pi firmware startup cases without touching registers.
 python3 - "$B" "$O/ro5_boot_cases.h" <<'PYTEST'
 from pathlib import Path

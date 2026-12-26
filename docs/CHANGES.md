@@ -1,5 +1,15 @@
 # BluetoothVoice changes
 
+## Development build 1.33 (26 Dec 2026)
+
+* Extend the experimental MediaTek identity gate to ten documented MT7921
+  and MT7922 USB identities, while retaining exact controller-revision and
+  safe-control-read checks. BTReport records when the provider cannot run
+  the firmware loader and the controller's existing firmware is tried.
+* Host tests cover the capability gate, the reported 13d3:3610 composite
+  layout and a simulated complete startup. The bundled USBDriver still lacks
+  the necessary control-read extension; physical qualification is pending.
+
 ## Development build 1.32 (26 Dec 2026)
 
 * Fix UART packet-length overflow when receiving an oversized ACL packet;

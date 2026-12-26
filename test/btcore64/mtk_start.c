@@ -47,6 +47,13 @@ static int all_replies(btv_mtk_startup *s,uint32_t now,int enable,int order)
 int main(void)
 {
     btv_mtk_startup s,copy; btv_mtk_action a; uint8_t shortval[4]; int i;
+    static const struct { uint16_t vendor, product; } ids[] = {
+        {0x0489,0xe0d8}, {0x0489,0xe0c8}, {0x04ca,0x38e4},
+        {0x0e8d,0x0616}, {0x0e8d,0x7902}, {0x0e8d,0x7961},
+        {0x13d3,0x3567}, {0x13d3,0x3579}, {0x13d3,0x3585},
+        {0x13d3,0x3605}, {0x13d3,0x3606}, {0x13d3,0x3607},
+        {0x13d3,0x3610}, {0x13d3,0x3614}, {0x13d3,0x3615}
+    };
     memset(image,0,sizeof image);put32(image+44,1);put32(image+100,160);
     put32(image+104,4);put32(image+112,4);memcpy(image+160,"TEST",4);
     CHECK("known 79xx USB identities select guarded startup",
@@ -54,6 +61,15 @@ int main(void)
           btv_mtk_usb(0x0e8d,0x7902) && btv_mtk_usb(0x0e8d,0x7961) && btv_mtk_usb(0x13d3,0x3579));
     CHECK("unknown or unrelated identities keep generic startup",
           !btv_mtk_usb(0x0489,0xe0d9) && !btv_mtk_usb(0x0e8d,0x7668) && !btv_mtk_usb(0x13d3,0x3578));
+    for (i=0; i<(int)(sizeof ids / sizeof ids[0]); ++i) {
+        CHECK("documented MediaTek USB identity selects guarded startup",
+              btv_mtk_usb(ids[i].vendor, ids[i].product));
+        CHECK("same product with a different vendor does not select startup",
+              !btv_mtk_usb((uint16_t)(ids[i].vendor ^ 0x8000u), ids[i].product));
+    }
+    CHECK("new unsupported products are not matched by range",
+          !btv_mtk_usb(0x13d3,0x3611) && !btv_mtk_usb(0x04ca,0x38e5) &&
+          !btv_mtk_usb(0x0e8d,0x0617));
     CHECK("MediaTek controller identity and revision",identify(&s,100));
     copy=s; CHECK("invalid image fails without transfer",btv_mtk_startup_image(&copy,image,100,100)<0 && copy.phase==BTV_MTK_START_FAILED);
     CHECK("validated image starts patch",btv_mtk_startup_image(&s,image,sizeof image,100)==1);
