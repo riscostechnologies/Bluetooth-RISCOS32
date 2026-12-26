@@ -26,7 +26,9 @@ enum btv_host_bridge_transfer
     BTV_HOST_BRIDGE_ACL_IN = 2,
     BTV_HOST_BRIDGE_ACL_OUT = 3,
     BTV_HOST_BRIDGE_SCO_IN = 4,
-    BTV_HOST_BRIDGE_SCO_OUT = 5
+    BTV_HOST_BRIDGE_SCO_OUT = 5,
+    /* Internal firmware bulk OUT; native transport does not retry on error. */
+    BTV_HOST_BRIDGE_FIRMWARE_OUT = 6
 };
 
 typedef struct btv_host_bridge_packet

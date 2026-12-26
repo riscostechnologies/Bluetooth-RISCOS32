@@ -814,6 +814,33 @@ static void usb_checks(void)
     CHECK("HCI endpoints retained without SCO", result.endpoints.event_in == 0x81 &&
           result.endpoints.acl_in == 0x82 && result.endpoints.acl_out == 2 &&
           result.endpoints.sco_in == 0 && result.endpoints.sco_out == 0);
+    record[28]=BTV_USB_SPEED_HIGH;
+    cfg[29]=0; cfg[30]=2; cfg[36]=0; cfg[37]=2;
+    CHECK("high-speed Bluetooth HCI data endpoints are accepted",
+          btv_usb_service_decode(record,bytes,0,&result)==BTV_USB_READY &&
+          result.speed==BTV_USB_SPEED_HIGH && result.endpoints.acl_in_packet==512 &&
+          result.endpoints.acl_out_packet==512);
+    memset(&result,0xa5,sizeof result); unchanged=result;
+    CHECK("high-speed SCO alternates remain unsupported and leave output unchanged",
+          btv_usb_service_decode(record,bytes,1,&result)==BTV_USB_UNSUPPORTED &&
+          memcmp(&result,&unchanged,sizeof result)==0);
+    cfg[30]=3;
+    CHECK("oversized high-speed bulk packets are rejected",
+          btv_usb_service_decode(record,bytes,0,&result)==BTV_USB_UNSUPPORTED);
+    cfg[30]=2; cfg[22]=1; cfg[23]=4;
+    CHECK("oversized high-speed interrupt packets are rejected",
+          btv_usb_service_decode(record,bytes,0,&result)==BTV_USB_UNSUPPORTED);
+    cfg[22]=16; cfg[23]=8;
+    CHECK("high-bandwidth interrupt multipliers remain unsupported",
+          btv_usb_service_decode(record,bytes,0,&result)==BTV_USB_UNSUPPORTED);
+    memcpy(cfg,config,sizeof config); record[28]=BTV_USB_SPEED_FULL;
+    record[28]=1;
+    CHECK("low-speed controllers remain unsupported",
+          btv_usb_service_decode(record,bytes,0,&result)==BTV_USB_UNSUPPORTED);
+    record[28]=4;
+    CHECK("SuperSpeed controllers remain unsupported",
+          btv_usb_service_decode(record,bytes,0,&result)==BTV_USB_UNSUPPORTED);
+    record[28]=BTV_USB_SPEED_FULL;
     memset(&result, 0xa5, sizeof result); unchanged = result;
     CHECK("missing active voice alternate remains unsupported", btv_usb_service_decode(record, bytes, 1, &result) == BTV_USB_UNSUPPORTED);
     CHECK("failed selection leaves output untouched", memcmp(&result, &unchanged, sizeof result) == 0);
@@ -896,6 +923,19 @@ static void composite_usb_checks(void)
           btv_usb_stream_path(path, sizeof path, result.name, result.endpoints.hci_interface,
                               0, result.endpoints.event_in & 15, BTV_USB_STREAM_INTERRUPT, 4096, 1) &&
           strstr(path, "interface2;alternate0;endpoint1;interrupt") != NULL);
+    /* The same composite layout is also valid at high speed for HCI data. */
+    record[28] = BTV_USB_SPEED_HIGH;
+    cfg[46] = 0; cfg[47] = 2; /* bulk IN: 512 bytes */
+    cfg[53] = 0; cfg[54] = 2; /* bulk OUT: 512 bytes */
+    CHECK("high-speed composite HCI selects its interface",
+          btv_usb_service_decode(record, bytes, 0, &result) == BTV_USB_READY &&
+          result.speed == BTV_USB_SPEED_HIGH && result.endpoints.hci_interface == 2 &&
+          result.endpoints.acl_in_packet == 512 && result.endpoints.acl_out_packet == 512 &&
+          btv_usb_command_setup(&result.endpoints, 3, &r3, &r4) && r3 == 0x21 && r4 == 0x00030002);
+    CHECK("high-speed composite SCO stays disabled",
+          btv_usb_service_decode(record, bytes, 2, &result) == BTV_USB_UNSUPPORTED);
+    record[28] = BTV_USB_SPEED_FULL;
+    memcpy(cfg, config, sizeof config);
     memset(&ep, 0, sizeof ep);
     CHECK("standalone HCI control still targets the device",
           btv_usb_command_setup(&ep, 3, &r3, &r4) && r3 == 0x20 && r4 == 0x00030000);

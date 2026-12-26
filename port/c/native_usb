@@ -50,6 +50,11 @@
 #define USB_STATUS_TIMEOUT 5u
 #define USB_STATUS_INACTIVE 6u
 
+static int bulk_output_kind(unsigned int kind)
+{
+    return kind == BTV_HOST_BRIDGE_ACL_OUT || kind == BTV_HOST_BRIDGE_FIRMWARE_OUT;
+}
+
 static int service_connected(uint8_t **answer)
 {
     register uint32_t r0 __asm("r0") = SERVICE_USB_CONNECTED;
@@ -169,7 +174,7 @@ void btv_native_usb_output_diag(btv_native_usb *transport, uint32_t values[6])
     }
     for (i = 0; i < BTV_NATIVE_USB_TICKETS; ++i)
         if (transport->tickets[i].id != 0 &&
-            transport->tickets[i].kind == BTV_HOST_BRIDGE_ACL_OUT)
+            bulk_output_kind(transport->tickets[i].kind))
             ++pending;
     values[0] = available; values[1] = free_bytes;
     values[2] = count; values[3] = (uint32_t)status;
@@ -637,6 +642,9 @@ int btv_native_usb_voice(btv_native_usb *transport, uint8_t alternate)
         transport->sco_in_stream = 0;
         return BTV_HOST_BRIDGE_OK;
     }
+    /* High-speed isochronous scheduling has not yet been implemented. */
+    if (transport->device.speed == BTV_USB_SPEED_HIGH)
+        return BTV_HOST_BRIDGE_UNSUPPORTED;
     if (transport->sco_in_handle != 0 || transport->sco_out_handle != 0)
         return BTV_HOST_BRIDGE_BUSY;
     if (!find_alternate(transport, alternate, &selected) ||
@@ -683,10 +691,10 @@ int btv_native_usb_submit(btv_native_usb *transport, unsigned int kind,
     if (kind == BTV_HOST_BRIDGE_COMMAND && !transport->async_control)
         return BTV_HOST_BRIDGE_UNSUPPORTED;
     if (kind != BTV_HOST_BRIDGE_COMMAND && kind != BTV_HOST_BRIDGE_EVENT_IN &&
-        kind != BTV_HOST_BRIDGE_ACL_IN && kind != BTV_HOST_BRIDGE_ACL_OUT &&
+        kind != BTV_HOST_BRIDGE_ACL_IN && !bulk_output_kind(kind) &&
         kind != BTV_HOST_BRIDGE_SCO_IN && kind != BTV_HOST_BRIDGE_SCO_OUT)
         return BTV_HOST_BRIDGE_UNSUPPORTED;
-    if ((kind == BTV_HOST_BRIDGE_COMMAND || kind == BTV_HOST_BRIDGE_ACL_OUT ||
+    if ((kind == BTV_HOST_BRIDGE_COMMAND || bulk_output_kind(kind) ||
          kind == BTV_HOST_BRIDGE_SCO_OUT) &&
         data == NULL) return BTV_HOST_BRIDGE_INVALID;
     if ((kind == BTV_HOST_BRIDGE_EVENT_IN || kind == BTV_HOST_BRIDGE_ACL_IN ||
@@ -852,7 +860,7 @@ static int poll_output(btv_native_usb *transport,
                       transport->sco_out_handle : transport->acl_out_handle,
                       &available, &free_bytes))
         return finish_ticket(ticket, completion, 1, 0);
-    if (ticket->kind == BTV_HOST_BRIDGE_ACL_OUT)
+    if (bulk_output_kind(ticket->kind))
     {
         unsigned int i;
         uint32_t count, total, padded;
@@ -861,7 +869,7 @@ static int poll_output(btv_native_usb *transport,
         for (i = 0; i < BTV_NATIVE_USB_TICKETS; ++i)
             if (&transport->tickets[i] != ticket &&
                 transport->tickets[i].id != 0 &&
-                transport->tickets[i].kind == BTV_HOST_BRIDGE_ACL_OUT &&
+                bulk_output_kind(transport->tickets[i].kind) &&
                 transport->tickets[i].used != 0)
                 return BTV_HOST_BRIDGE_PENDING;
         if (ticket->used != 0)
@@ -876,6 +884,12 @@ static int poll_output(btv_native_usb *transport,
             {
                 /* Retry the same packet after clearing the stalled pipe. */
                 uint32_t error = btv_native_usb_monitor_output(transport);
+                if (ticket->kind == BTV_HOST_BRIDGE_FIRMWARE_OUT)
+                {
+                    /* The controller may already have received the bytes. */
+                    trace_note(transport, 0xBB, ticket->id, error);
+                    return finish_ticket(ticket, completion, 1, 0);
+                }
                 ++ticket->packets;
                 trace_note(transport, 0xBA, error, ticket->packets);
                 if (ticket->packets > 3 || error != USB_STALLED_ERROR ||
@@ -900,15 +914,15 @@ static int poll_output(btv_native_usb *transport,
               ticket->data, ticket->limit, 1,
               &transferred) || transferred != ticket->limit)
         return finish_ticket(ticket, completion, 1, transferred);
-    if (ticket->kind == BTV_HOST_BRIDGE_ACL_OUT)
+    if (bulk_output_kind(ticket->kind))
         wake_tx(transport->device.name, transport->acl_out_stream);
-    if (ticket->kind == BTV_HOST_BRIDGE_ACL_OUT)
+    if (bulk_output_kind(ticket->kind))
     {
         ++transport->acl_out_count;
         transport->acl_out_bytes += transferred;
         trace_add(transport, 3, ticket->data, transferred);
     }
-    if (ticket->kind == BTV_HOST_BRIDGE_ACL_OUT)
+    if (bulk_output_kind(ticket->kind))
     {
         ticket->used = transferred;
         return BTV_HOST_BRIDGE_PENDING;
@@ -951,7 +965,7 @@ int btv_native_usb_poll(btv_native_usb *transport, uint32_t ticket_id,
         ticket->kind == BTV_HOST_BRIDGE_ACL_IN ||
         ticket->kind == BTV_HOST_BRIDGE_SCO_IN)
         return poll_input(transport, ticket, completion);
-    if (ticket->kind == BTV_HOST_BRIDGE_ACL_OUT ||
+    if (bulk_output_kind(ticket->kind) ||
         ticket->kind == BTV_HOST_BRIDGE_SCO_OUT)
         return poll_output(transport, ticket, completion);
     if (ticket->control_status == NULL)

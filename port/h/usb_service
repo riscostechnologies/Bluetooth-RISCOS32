@@ -8,6 +8,9 @@
 #define BTV_USB_SERVICE_H
 #include "usb_transport.h"
 
+#define BTV_USB_SPEED_FULL 2u
+#define BTV_USB_SPEED_HIGH 3u
+
 typedef struct btv_usb_device
 {
     char name[20];
@@ -16,12 +19,14 @@ typedef struct btv_usb_device
     uint16_t revision;
     uint8_t bus;
     uint8_t address;
+    uint8_t speed;
     btv_usb_endpoints endpoints;
 } btv_usb_device;
 
 /* Input starts at USBServiceCall, excluding the Answer list link word.
  * Copies all required data; the caller can then free the RMA service record.
- * Only full-speed standard Bluetooth HCI layouts are currently supported;
+ * Full-speed HCI and high-speed HCI data layouts are supported;
+ * high-speed SCO alternate settings are not yet supported.
  * the Bluetooth class may be declared on the device, interface 0, or a
  * Bluetooth Interface Association Descriptor in a composite device. */
 int btv_usb_service_decode(const uint8_t *record, size_t bytes,

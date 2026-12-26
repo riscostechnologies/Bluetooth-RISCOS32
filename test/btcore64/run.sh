@@ -28,7 +28,7 @@ import sys
 base = Path(sys.argv[1])
 usb=(base / 'port/c/native_usb').read_text()
 host=(base / 'port/c/host_bridge').read_text()
-usb=usb[usb.index('int btv_native_usb_inspect('):usb.index('int btv_native_usb_voice(')]
+usb=usb[usb.index('int btv_native_usb_inspect('):usb.index('int btv_native_usb_submit(')]
 host=host[host.index('int btv_host_bridge_inspect('):host.index('static int result_call(')]
 pre=r'''
 #include <stdio.h>
@@ -65,6 +65,7 @@ static int btv_ro5_inspect(void) { return pi; }
 static int btv_uart_is_open(void) { return pine_open; }
 static int btv_ro5_is_open(void) { return pi_open; }
 static int bridge_call(uint32_t r[6]) { (void)r; return 0; }
+static int find_alternate(btv_native_usb *t, uint8_t a, btv_usb_device *d) { (void)t; (void)a; (void)d; return 0; }
 '''
 post=r'''
 static void setup(int count, const char *first, const char *second) {
@@ -101,6 +102,15 @@ int main(void) {
     setup(0,NULL,NULL); assert(!btv_host_bridge_inspect(&info) && selected_backend==BRIDGE_NONE);
     reset(); setup(1,"USB2",NULL); selected_backend=BRIDGE_NATIVE; native_backend.opened=1; native_backend.async_control=1;
     assert(btv_host_bridge_inspect(&info) && selected_backend==BRIDGE_NATIVE && freed==0);
+    reset(); setup(1,"USB2",NULL);
+    {
+        uint8_t *r=nodes[0]+sizeof(uint8_t *), *cfg=r+32+18;
+        r[28]=BTV_USB_SPEED_HIGH; cfg[29]=0; cfg[30]=2; cfg[36]=0; cfg[37]=2;
+        assert(btv_host_bridge_inspect(&info) && native_backend.device.speed==BTV_USB_SPEED_HIGH);
+        n_opened=0; assert(btv_native_usb_open(&native_backend) && n_opened==3);
+        assert(btv_native_usb_voice(&native_backend,1)==BTV_HOST_BRIDGE_UNSUPPORTED);
+        assert(btv_native_usb_voice(&native_backend,0)==BTV_HOST_BRIDGE_OK);
+    }
     reset(); setup(1,"USB2",NULL); assert(btv_host_bridge_inspect(&info));
     native_backend.device.endpoints.hci_interface = 2;
     native_backend.device.endpoints.composite = 1;
@@ -117,3 +127,68 @@ Path(sys.argv[2]).write_text(pre+usb+host+post)
 PYTEST
 gcc $CF -std=c99 "$O/selection.c" $(src usb_service usb_transport usb_stream_path) -o "$O/selection"
 "$O/selection"
+
+# Exercise the actual native bulk-output state machine with deterministic
+# transfer failures. Firmware packets must never be resent after a stall.
+python3 - "$B" "$O/bulk-output.c" <<'PYTEST'
+from pathlib import Path
+import sys
+source=(Path(sys.argv[1])/'port/c/native_usb').read_text()
+start=source.index('static int bulk_output_kind(')
+kind=source[start:source.index('\n}',start)+2]
+output=source[source.index('static int poll_output('):source.index('int btv_native_usb_poll(')]
+pre=r'''
+#include <assert.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+#include "native_usb.h"
+#define USB_STALLED_ERROR 0x819031u
+static int writes, clears, monitors;
+static int32_t transfer_status=-1;
+static int buffer_space(const char *d, int h, uint32_t *a, uint32_t *f)
+{ (void)d; (void)h; *a=0; *f=4096; return 1; }
+static int transfer_info(const char *d, int h, uint32_t *c, uint32_t *t, int32_t *s, uint32_t *p)
+{ (void)d; (void)h; *c=*t=*p=0; *s=transfer_status; return 1; }
+uint32_t btv_native_usb_monitor_output(btv_native_usb *t)
+{ (void)t; ++monitors; return USB_STALLED_ERROR; }
+static int clear_output_stall(btv_native_usb *t) { (void)t; ++clears; return 1; }
+static int gbpb(int h,uint8_t *d,uint32_t n,int out,uint32_t *transferred)
+{ (void)h; (void)d; (void)out; ++writes; *transferred=n; return 1; }
+static void wake_tx(const char *d,uint32_t h) { (void)d; (void)h; }
+static void trace_note(btv_native_usb *t,uint8_t c,uint32_t a,uint32_t b)
+{ (void)t; (void)c; (void)a; (void)b; }
+static void trace_add(btv_native_usb *t,uint8_t c,const uint8_t *d,uint32_t n)
+{ (void)t; (void)c; (void)d; (void)n; }
+static int finish_ticket(btv_native_usb_ticket *t,btv_host_bridge_completion *c,uint32_t e,uint32_t n)
+{ c->kind=t->kind; c->error=e; c->bytes=n; return BTV_HOST_BRIDGE_OK; }
+'''
+post=r'''
+int main(void) {
+    static btv_native_usb transport;
+    btv_host_bridge_completion completion;
+    btv_native_usb_ticket *first=&transport.tickets[0], *other=&transport.tickets[1];
+    memset(&transport,0,sizeof transport); memset(&completion,0,sizeof completion);
+    first->id=1; first->kind=BTV_HOST_BRIDGE_FIRMWARE_OUT; first->limit=first->used=4;
+    other->id=2; other->kind=BTV_HOST_BRIDGE_ACL_OUT; other->used=4;
+    assert(poll_output(&transport,first,&completion)==BTV_HOST_BRIDGE_PENDING && monitors==0);
+    other->id=0;
+    assert(poll_output(&transport,first,&completion)==BTV_HOST_BRIDGE_OK && completion.error==1);
+    assert(monitors==1 && clears==0 && writes==0);
+    memset(&transport,0,sizeof transport); memset(&completion,0,sizeof completion);
+    writes=clears=monitors=0; first->id=3; first->kind=BTV_HOST_BRIDGE_ACL_OUT;
+    first->limit=first->used=4; other->id=4; other->kind=BTV_HOST_BRIDGE_FIRMWARE_OUT; other->used=4;
+    assert(poll_output(&transport,first,&completion)==BTV_HOST_BRIDGE_PENDING && monitors==0);
+    other->id=0;
+    assert(poll_output(&transport,first,&completion)==BTV_HOST_BRIDGE_PENDING);
+    assert(monitors==1 && clears==1 && writes==1 && first->used==4);
+    transfer_status=1;
+    assert(poll_output(&transport,first,&completion)==BTV_HOST_BRIDGE_OK && completion.error==0);
+    puts("native firmware bulk transfer retry and serialization passed");
+    return 0;
+}
+'''
+Path(sys.argv[2]).write_text(pre+kind+'\n'+output+post)
+PYTEST
+gcc $CF -std=c99 "$O/bulk-output.c" -o "$O/bulk-output"
+"$O/bulk-output"

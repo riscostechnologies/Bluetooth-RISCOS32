@@ -195,7 +195,7 @@ int btv_host_bridge_submit(unsigned int kind, const uint8_t *data,
 			answer(data);
 		}
 	}
-	else if (kind == BTV_HOST_BRIDGE_ACL_OUT && fake_intel_download) {
+	else if (kind == BTV_HOST_BRIDGE_FIRMWARE_OUT && fake_intel_download) {
 		static const uint8_t ack[]={0x0e,4,1,9,0xfc,0};
 		static const uint8_t finished[]={0xff,5,6,0,0,0,0};
 		if (bytes < 4 || data[0] != 9 || data[1] != 0xfc || fake_intel_bulk_at != 6)
@@ -220,7 +220,7 @@ int btv_host_bridge_poll(uint32_t ticket, btv_host_bridge_completion *c)
 		if (ticket_failed[ticket % TICKETS]) c->error = 1;
 		return BTV_HOST_BRIDGE_OK;
 	}
-	if (kind == BTV_HOST_BRIDGE_ACL_OUT && fake_intel_download) {
+	if (kind == BTV_HOST_BRIDGE_FIRMWARE_OUT && fake_intel_download) {
 		if (fake_intel_usb_error) c->error=1;
 		return BTV_HOST_BRIDGE_OK;
 	}

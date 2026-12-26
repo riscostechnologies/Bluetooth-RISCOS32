@@ -1,7 +1,7 @@
 # Bluetooth for RISC OS (32-bit)
 
 A Bluetooth host stack for 32-bit RISC OS 5 that works through a USB
-Bluetooth adapter or supported built-in radios. Version 1.18 (development).
+Bluetooth adapter or supported built-in radios. Version 1.19 (development).
 
 - **Audio:** plays the computer's sound through Bluetooth speakers and
   headphones (A2DP, SBC).
@@ -44,14 +44,14 @@ restarts USBDriver and XHCIDriver, so keyboards, mice and USB storage may be
 unavailable briefly.
 
 USB discovery accepts the standard Bluetooth class on either the device or
-its HCI interface. Experimental support also recognises full-speed Bluetooth
-functions identified by an interface association in a composite USB device;
-this path has host tests but has not yet been tested with physical hardware.
-An adapter does not need a separate SCO voice interface
-for mice, keyboards or A2DP. Recognition of an adapter's USB layout does
-not guarantee that its chipset's firmware or all of its features are
-supported; high-speed adapters and some vendor-specific firmware loaders
-have not yet been added.
+its HCI interface. Experimental support also recognises Bluetooth functions
+identified by an interface association in a composite USB device and accepts
+high-speed USB HCI data endpoints. These paths have host tests but have not
+yet been tested with physical hardware. High-speed SCO voice is not supported.
+An adapter does not need a separate SCO voice interface for mice, keyboards
+or A2DP. Recognition of an adapter's USB layout does not guarantee that its
+chipset firmware or all of its features are supported; some vendor-specific
+firmware loaders have not yet been added.
 
 Experimental Intel USB firmware loading is included for selected controller
 identities, including matches for 8260, 8265, 9560, 9260 and newer families.

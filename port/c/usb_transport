@@ -133,8 +133,7 @@ int btv_usb_select(const uint8_t *configuration, size_t bytes,
             if (endpoint_mask & bit)
                 return BTV_USB_INVALID;
             endpoint_mask |= bit;
-            /* This first backend supports full-speed, one transaction/frame.
-             * High-bandwidth multipliers need a speed-aware scheduler. */
+            /* High-bandwidth multipliers need a speed-aware scheduler. */
             if (interface_kind && (packet & 0x1800) != 0)
                 return BTV_USB_UNSUPPORTED;
             if (interface_kind == 1)

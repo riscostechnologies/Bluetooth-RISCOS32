@@ -192,6 +192,13 @@ int btv_host_bridge_submit(unsigned int kind, const uint8_t *data,
 {
     uint32_t values[6];
     int result;
+    if (kind == BTV_HOST_BRIDGE_FIRMWARE_OUT && selected_backend != BRIDGE_NATIVE)
+    {
+        /* The existing host ABI only exposes bulk OUT, not the native
+         * no-retry flag. It owns its own transfer completion semantics. */
+        if (selected_backend != BRIDGE_HOST) return BTV_HOST_BRIDGE_UNSUPPORTED;
+        kind = BTV_HOST_BRIDGE_ACL_OUT;
+    }
     if (selected_backend == BRIDGE_UART)
     {
         if (windows_error != 0) *windows_error = 0;

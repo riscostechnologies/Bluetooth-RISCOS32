@@ -2298,7 +2298,7 @@ static void intel_pump(btc_core *core)
     {
         bytes = btv_intel_transfer_bulk_command(&core->intel_transfer, command, sizeof command);
         if (bytes == 0) { fail(core, 0x0400u | BTV_BOOT_FIRMWARE_ERROR); return; }
-        result = btv_host_bridge_submit(BTV_HOST_BRIDGE_ACL_OUT, command, (uint32_t)bytes,
+        result = btv_host_bridge_submit(BTV_HOST_BRIDGE_FIRMWARE_OUT, command, (uint32_t)bytes,
                                         0, &ticket, &ignored);
         if (result == BTV_HOST_BRIDGE_BUSY) return;
         if (result != BTV_HOST_BRIDGE_OK || !btv_intel_transfer_bulk_sent(&core->intel_transfer))

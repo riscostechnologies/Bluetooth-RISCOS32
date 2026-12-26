@@ -11,7 +11,6 @@
 
 #define USB_SERVICE_PREFIX 32u
 #define USB_DEVICE_DESCRIPTOR 1
-#define USB_FULL_SPEED 2
 
 /* Service and USB fields are little-endian and need not be aligned. */
 static unsigned int service_u16(const uint8_t *data)
@@ -51,7 +50,8 @@ int btv_usb_service_decode(const uint8_t *record, size_t bytes,
         return BTV_USB_INVALID;
     /* Composite devices use the USB IAD class; the matching Bluetooth IAD
      * and its HCI interface are verified by btv_usb_select below. */
-    if (record[28] != USB_FULL_SPEED ||
+    if ((record[28] != BTV_USB_SPEED_FULL && record[28] != BTV_USB_SPEED_HIGH) ||
+        (record[28] == BTV_USB_SPEED_HIGH && alternate != 0) ||
         !((device[4] == 0xe0 && device[5] == 1 && device[6] == 1) ||
           (device[4] == 0 && device[5] == 0 && device[6] == 0) ||
           (device[4] == 0xef && device[5] == 2 && device[6] == 1)))
@@ -63,12 +63,18 @@ int btv_usb_service_decode(const uint8_t *record, size_t bytes,
     result.revision = (uint16_t)service_u16(device + 12);
     result.bus = record[24];
     result.address = record[25];
+    result.speed = record[28];
     if (result.address == 0 || result.address > 127)
         return BTV_USB_INVALID;
     offset += device[0];
     status = btv_usb_select(record + offset, total - offset, alternate, &result.endpoints);
     if (status != BTV_USB_READY)
         return status;
+    /* High-speed bulk permits 512 bytes and interrupt endpoints up to 1024.
+     * Multipliers have already been rejected by btv_usb_select. */
+    if (result.speed == BTV_USB_SPEED_HIGH &&
+        (result.endpoints.event_packet > 1024u || result.endpoints.acl_in_packet > 512u ||
+         result.endpoints.acl_out_packet > 512u)) return BTV_USB_UNSUPPORTED;
     if (device[4] == 0xef && !result.endpoints.composite)
         return BTV_USB_UNSUPPORTED;
     *output = result;
