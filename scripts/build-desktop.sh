@@ -9,13 +9,15 @@
 # Environment:
 #   RISCOS_CC   GCCSDK cross gcc (default ~/gccsdk/cross/bin/arm-unknown-riscos-gcc)
 #   MKZIP       RISC OS zip builder (default hd4-new/mkzip.py)
+#   BLUETOOTH_DESKTOP_DIR  output directory (default build/desktop)
 set -eu
 cd "$(dirname "$0")/.."
 cc=${RISCOS_CC:-$HOME/gccsdk/cross/bin/arm-unknown-riscos-gcc}
 bin=$(dirname "$cc")
 mkzip=${MKZIP:-$HOME/Downloads/hd4-new/mkzip.py}
-app=build/desktop/app
-mkdir -p build/desktop/inc build/desktop/o "$app/!Bluetooth/Modules" "$app/!BTSetup"
+desktop_dir=${BLUETOOTH_DESKTOP_DIR:-build/desktop}
+app=$desktop_dir/app
+mkdir -p "$desktop_dir/inc" "$desktop_dir/o" "$app/!Bluetooth/Modules" "$app/!BTSetup"
 for m in SharedULib USBDriver DWCDriver
 do
     [ -f "desktop/modules/$m,ffa" ] || {
@@ -26,22 +28,22 @@ done
 
 for header in btsettings btstack btwimp
 do
-    cp "client/h/$header" "build/desktop/inc/$header.h"
+    cp "client/h/$header" "$desktop_dir/inc/$header.h"
 done
 
 for source in btsettings btwimp btstack btbar btsetup
 do
     "$cc" -std=gnu99 -Wall -Wextra -Werror -O2 \
-        -Ibuild/desktop/inc -Ibuild/include -x c -c "client/c/$source" \
-        -o "build/desktop/o/$source.o"
+        -I"$desktop_dir/inc" -Ibuild/include -x c -c "client/c/$source" \
+        -o "$desktop_dir/o/$source.o"
 done
-"$cc" -static build/desktop/o/btbar.o build/desktop/o/btstack.o \
-    build/desktop/o/btsettings.o build/desktop/o/btwimp.o \
-    -o build/desktop/BTBar.elf
-"$cc" -static build/desktop/o/btsetup.o build/desktop/o/btsettings.o \
-    build/desktop/o/btwimp.o -o build/desktop/BTSetup.elf
-"$bin/elf2aif" build/desktop/BTBar.elf "$app/!Bluetooth/!RunImage,ff8"
-"$bin/elf2aif" build/desktop/BTSetup.elf "$app/!BTSetup/!RunImage,ff8"
+"$cc" -static "$desktop_dir/o/btbar.o" "$desktop_dir/o/btstack.o" \
+    "$desktop_dir/o/btsettings.o" "$desktop_dir/o/btwimp.o" \
+    -o "$desktop_dir/BTBar.elf"
+"$cc" -static "$desktop_dir/o/btsetup.o" "$desktop_dir/o/btsettings.o" \
+    "$desktop_dir/o/btwimp.o" -o "$desktop_dir/BTSetup.elf"
+"$bin/elf2aif" "$desktop_dir/BTBar.elf" "$app/!Bluetooth/!RunImage,ff8"
+"$bin/elf2aif" "$desktop_dir/BTSetup.elf" "$app/!BTSetup/!RunImage,ff8"
 
 # The module the task loads, and the USB stack it needs.
 cp build/module/BluetoothVoice.elf "$app/!Bluetooth/Modules/BTVoice,ffa"
@@ -67,6 +69,6 @@ cp 'desktop/appfiles/BTSetup/!Run,feb' 'desktop/appfiles/BTSetup/!Boot,feb' "$ap
 version=$(sed -n 's/.*VERSION_TEXT "\([^"]*\)".*/\1/p' client/c/btbar | head -1)
 sed "s/VERSION/$version/" 'desktop/appfiles/BTSetup/Messages,fff' > "$app/!BTSetup/Messages,fff"
 
-rm -f build/desktop/Bluetooth.zip
-python3 "$mkzip" "$app" build/desktop/Bluetooth.zip Bluetooth >/dev/null
-ls -l build/desktop/Bluetooth.zip
+rm -f "$desktop_dir/Bluetooth.zip"
+python3 "$mkzip" "$app" "$desktop_dir/Bluetooth.zip" Bluetooth >/dev/null
+ls -l "$desktop_dir/Bluetooth.zip"

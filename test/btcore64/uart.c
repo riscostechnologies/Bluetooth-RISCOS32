@@ -528,14 +528,18 @@ static void mediatek_plan_checks(void)
 
 static void mediatek_real_fixture_checks(void)
 {
-    static const char *names[]={"BT_RAM_CODE_MT7902_1_1_hdr.bin","BT_RAM_CODE_MT7922_1_1_hdr.bin",
-        "BT_RAM_CODE_MT7961_1_2_hdr.bin","BT_RAM_CODE_MT7961_1a_2_hdr.bin"};
+    static const struct { const char *upstream, *packaged; } names[]={
+        {"BT_RAM_CODE_MT7902_1_1_hdr.bin","mtk_7902_1_1,ffd"},
+        {"BT_RAM_CODE_MT7922_1_1_hdr.bin","mtk_7922_1_1,ffd"},
+        {"BT_RAM_CODE_MT7961_1_2_hdr.bin","mtk_7961_1_2,ffd"},
+        {"BT_RAM_CODE_MT7961_1a_2_hdr.bin","mtk_7961_1a_2,ffd"}};
     const char *dir=getenv("BTV_MTK_FIXTURE_DIR"); unsigned int i;
-    if (!dir || !*dir) { printf("MediaTek real images: skipped (no fixture directory)\n"); return; }
     for(i=0;i<sizeof names/sizeof names[0];++i) {
         char path[512]; FILE *file; long length; uint8_t *image, cmd[260];
         btv_mtk_plan plan; size_t n, total=0; unsigned int packets=0, queries=0; uint32_t now=1;
-        snprintf(path,sizeof path,"%s/%s",dir,names[i]); file=fopen(path,"rb");
+        if (dir && *dir) snprintf(path,sizeof path,"%s/%s",dir,names[i].upstream);
+        else snprintf(path,sizeof path,"../../desktop/firmware/%s",names[i].packaged);
+        file=fopen(path,"rb");
         CHECK("MediaTek real image is readable",file!=NULL); if (!file) continue;
         if (fseek(file,0,SEEK_END) || (length=ftell(file))<0 || fseek(file,0,SEEK_SET)) {fclose(file);CHECK("MediaTek real image length",0);continue;}
         image=malloc((size_t)length); if (!image || fread(image,1,(size_t)length,file)!=(size_t)length) {

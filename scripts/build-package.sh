@@ -6,18 +6,20 @@
 #   Bluetooth.Apps.!Bluetooth   the icon bar task and its modules
 #   Bluetooth.Apps.!BTSetup     the Configure plug-in
 #   Bluetooth.ReadMe
-# Run scripts/build-desktop.sh first.
+# Run scripts/build-desktop.sh first. BLUETOOTH_DESKTOP_DIR and
+# BLUETOOTH_PACKAGE_DIR can select separate build and package directories.
 set -eu
 cd "$(dirname "$0")/.."
 mkzip=${MKZIP:-$HOME/Downloads/hd4-new/mkzip.py}
 version=$(sed -n 's/.*VERSION_TEXT "\([^"]*\)".*/\1/p' client/c/btbar | head -1)
 short=${version%% *}
-out=build/package
+desktop_dir=${BLUETOOTH_DESKTOP_DIR:-build/desktop}
+out=${BLUETOOTH_PACKAGE_DIR:-build/package}
 # Replace only the generated staging tree; retain earlier versioned zips.
 rm -rf "$out/Bluetooth"
 mkdir -p "$out/Bluetooth/Apps"
 cp -r 'desktop/installer/!Install' "$out/Bluetooth/"
-cp -r 'build/desktop/app/!Bluetooth' 'build/desktop/app/!BTSetup' "$out/Bluetooth/Apps/"
+cp -r "$desktop_dir/app/!Bluetooth" "$desktop_dir/app/!BTSetup" "$out/Bluetooth/Apps/"
 sed "s/VERSION/$version/" desktop/installer/ReadMe,fff > "$out/Bluetooth/ReadMe,fff"
 cp THIRD-PARTY-NOTICES.md "$out/Bluetooth/ThirdPartyNotices,fff"
 # The installer's icon: the application's sprite under the name !install.

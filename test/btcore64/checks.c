@@ -2055,7 +2055,9 @@ static const uint8_t *mtk_load(const char *leaf, uint32_t *bytes)
     if (mtk_missing || strcmp(leaf,mtk_expected_leaf)) return NULL;
     if (mtk_use_real) {
         const char *dir=getenv("BTV_MTK_FIXTURE_DIR"); char path[512]; FILE *f; long n;
-        if (!dir || snprintf(path,sizeof path,"%s/%s",dir,mtk_fixture_name) >= (int)sizeof path) return NULL;
+        int written = dir && *dir ? snprintf(path,sizeof path,"%s/%s",dir,mtk_fixture_name) :
+                                    snprintf(path,sizeof path,"../../desktop/firmware/%s,ffd",leaf);
+        if (written < 0 || written >= (int)sizeof path) return NULL;
         f=fopen(path,"rb"); if (!f) return NULL;
         if (fseek(f,0,SEEK_END) || (n=ftell(f))<=0 || fseek(f,0,SEEK_SET)) {fclose(f);return NULL;}
         mtk_real_image=malloc((size_t)n);
@@ -2127,7 +2129,7 @@ static void mediatek_core_startup(void)
     for(i=0;i<20 && core.state!=BTC_OFF;++i) pump(1);
     CHECK("short endpoint write releases firmware",core.state==BTC_OFF && mtk_releases==5);
     fake_mtk_fault=0;
-    if (getenv("BTV_MTK_FIXTURE_DIR") != NULL) {
+    {
         static const struct { uint32_t chip,revision,flavor; const char *leaf,*file; } fixtures[]={
             {0x7902,0,0,"mtk_7902_1_1","BT_RAM_CODE_MT7902_1_1_hdr.bin"},
             {0x7922,0,0,"mtk_7922_1_1","BT_RAM_CODE_MT7922_1_1_hdr.bin"},
@@ -2145,7 +2147,7 @@ static void mediatek_core_startup(void)
             btc_stop(&core);for(i=0;i<20 && core.state!=BTC_OFF;++i) pump(1);
         }
         mtk_use_real=0;
-    } else puts("MediaTek core real images: skipped (no fixture directory)");
+    }
     fake_mtk=full_controller=fake_mtk_fault=0;
     btc_mtk_usb_probe=NULL; btc_intel_firmware=NULL; btc_intel_firmware_release=NULL;
 }

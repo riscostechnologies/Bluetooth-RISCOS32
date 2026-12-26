@@ -87,9 +87,9 @@ bundled USBDriver does not have the required capability, and neither the driver
 extension nor this startup path has been tested on physical RISC OS hardware.
 The current installer therefore does not provide MediaTek support.
 
-Firmware images are not distributed with this project. For a future qualified
-build, the firmware loader looks in the installed or application Firmware
-folder using these RISC OS leaf names:
+Unmodified firmware images and the MediaTek redistribution notice are supplied
+in `desktop/firmware`. The firmware loader looks in the installed or application
+Firmware folder using these RISC OS leaf names:
 
 | Leaf | Unmodified firmware image |
 | --- | --- |
@@ -98,10 +98,20 @@ folder using these RISC OS leaf names:
 | `mtk_7961_1_2` | `BT_RAM_CODE_MT7961_1_2_hdr.bin` |
 | `mtk_7961_1a_2` | `BT_RAM_CODE_MT7961_1a_2_hdr.bin` |
 
-Host checks simulate complete startup and verify every emitted firmware byte.
-Set `BTV_MTK_FIXTURE_DIR` to a directory containing the four uncompressed,
-unmodified images above to run the full-image simulations with
-`sh test/btcore64/run.sh`. The formats and WMT commands are referenced against
+The supplied files come from `linux-firmware-mediatek`
+`20260915.git1522c78a-0ubuntu1`; their SHA-256 values are:
+
+```text
+mtk_7902_1_1   4f53b5e02fbd933172e18caf952bda410a877eaad00561781528cb4aff58dc38
+mtk_7922_1_1   299942dbec7d34af030670ea59f9f7b4fd5c64e738b9e0157d76f4dd3beb190f
+mtk_7961_1_2   7a440a0f7404c73a2f03d8cc0475ac9f7fdc931b494dce37705e7d578153dbae
+mtk_7961_1a_2  671d18fd594a73bc4747c1922b17271878c8bb26fa8fd122238e797d52e337e9
+```
+
+Host checks simulate complete startup and verify every emitted firmware byte
+using the supplied images. To test other unmodified versions, set
+`BTV_MTK_FIXTURE_DIR` to a directory containing the four upstream filenames
+above before running `sh test/btcore64/run.sh`. The formats and WMT commands are referenced against
 ISC-licensed [MediaTek btmtk.c](https://github.com/torvalds/linux/blob/master/drivers/bluetooth/btmtk.c).
 See `NATIVE-USB-BACKEND.md` for the separate driver qualification requirement.
 

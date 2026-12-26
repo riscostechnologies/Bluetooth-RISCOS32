@@ -58,6 +58,13 @@ request does not finish while stopping, the stack closes its streams but keeps
 the request buffer until USBDriver finishes or the device is removed. The
 module cannot be unloaded while that buffer is still in use.
 
+MediaTek MT7902, MT7921/MT7961 and MT7922 firmware is included for an
+experimental startup path. The bundled USBDriver does not yet provide the
+control-read interface this path requires, so these controllers are not
+supported by the current installer. The replacement driver and startup path
+have passed host simulations but still need physical RISC OS hardware tests.
+See `docs/HCI-BOOTSTRAP.md` and `docs/NATIVE-USB-BACKEND.md`.
+
 Experimental Broadcom BCM20703A1 USB firmware loading is included for USB
 IDs `0bb4:0306` and `0a5c:6410`, including their vendor-specific interface
 layout. The package includes the unmodified Cypress firmware and licence.
@@ -183,6 +190,10 @@ sh test/btcore64/run.sh                       # host tests (needs the module's h
 sh scripts/build-desktop.sh                   # the applications -> build/desktop/app
 sh scripts/build-package.sh                   # the installer zip -> build/package/Bluetooth-<version>.zip
 ```
+
+For isolated staging, set `BLUETOOTH_DESKTOP_DIR` for both desktop and package
+builds, and set `BLUETOOTH_PACKAGE_DIR` for the package build. The experimental
+USBDriver has a separate build procedure in `docs/NATIVE-USB-BACKEND.md`.
 
 The test run should report 0 failures in every suite.
 

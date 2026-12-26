@@ -1,8 +1,8 @@
 # Third-party code
 
-Everything in this repository is under the BSD 2-Clause licence in
-`LICENSE`, except the files below, which keep the licence and copyright
-notice of the code they derive from. Each file carries its notice in full.
+The third-party files below retain their own licences and copyright notices.
+Source notices appear in the files; firmware notices accompany the binaries.
+Other project files follow their own headers and the terms in `LICENSE`.
 
 ## NetBSD Bluetooth stack (BSD licences)
 
@@ -80,6 +80,17 @@ live controller. Copyright (C) 2021 MediaTek Inc. ISC licence:
     WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
     ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
     OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+
+## MediaTek Bluetooth firmware (MediaTek redistribution licence)
+
+The `mtk_7902_1_1`, `mtk_7922_1_1`, `mtk_7961_1_2` and
+`mtk_7961_1a_2` files in `desktop/firmware` are unmodified binary firmware
+from the MediaTek directory of linux-firmware, obtained from the installed
+`linux-firmware-mediatek` package version `20260915.git1522c78a-0ubuntu1`.
+They are for use with MediaTek chipsets and are distributed under MediaTek's
+terms in `desktop/firmware/MediaTek`, which accompanies them. The upstream
+licence text has Git blob ID `6886c61bab1bec4c1a653abd2324adac4f296fcb`.
+These firmware files are not covered by this project's `LICENSE`.
 
 ## Cypress Bluetooth firmware (Cypress redistribution licence)
 

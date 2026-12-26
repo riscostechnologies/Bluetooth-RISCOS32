@@ -194,3 +194,21 @@ using Norcroft and support objects from the matching original build, but it
 has not been validated on RISC OS hardware. The connected MediaTek startup
 sequence is also untested on hardware. Do not substitute the candidate for the
 bundled USBDriver until it has been tested on target devices.
+
+The candidate can be rebuilt separately from the recovered original 1.35 build
+tree and NorcroftUniversal:
+
+```sh
+USB_DRIVER_TREE="/path/to/recovered/usbdriver-colin" \
+  bash scripts/build-usbdriver-experimental.sh
+```
+
+`DDE_ROOT_DIR` and `DDE_VENV` select the toolchain and Python environment. The
+script verifies the original bundled driver and the 16 unchanged support
+objects by SHA-256, copies that tree into a new directory under `build`, then
+recompiles the modified `usbmodule` and links it against those objects. The
+full recovered build tree is required; it is not all present in this
+repository. The object checks do not validate every source header or the
+Norcroft toolchain, so changes to either require requalification. No shipping
+module is overwritten. The candidate still identifies itself as USBDriver
+1.35, so keep it separate until hardware qualification.
