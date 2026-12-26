@@ -75,6 +75,44 @@ int btv_hci_bootstrap_bcm_probe(btv_hci_bootstrap *boot);
 int btv_hci_bootstrap_bcm_image(btv_hci_bootstrap *boot, const uint8_t *image,
                                 size_t bytes);
 
+/* MediaTek MT7902/MT7922/MT7961 USB firmware planning. The caller owns
+ * the image for the entire plan. This is not attached to a live transport:
+ * WMT control-IN replies MUST come with their actual USB transfer length. */
+enum btv_mtk_phase {
+    BTV_MTK_QUERY, BTV_MTK_DATA, BTV_MTK_DELAY, BTV_MTK_DONE, BTV_MTK_FAILED
+};
+/* Internal fields: only the API below may change them. */
+typedef struct btv_mtk_plan {
+    const uint8_t *image;
+    size_t bytes;
+    uint32_t count, section, offset, length, sent, changed;
+    uint8_t phase, inflight, usb_done, hci_done, wmt_done, wmt_flag, retries;
+} btv_mtk_plan;
+/* A leaf is returned only for a known chip and firmware revision; flavor
+ * is the raw register value. The firmware files are not yet distributed. */
+const char *btv_mtk_firmware_leaf(uint32_t chip, uint32_t revision, uint32_t flavor);
+/* Encoded DeviceFS setup words for fixed-width vendor register reads,
+ * WMT control-IN polling, and the endpoint reset-option register write. */
+int btv_mtk_register_read_setup(uint32_t address, uint32_t *r3, uint32_t *r4);
+int btv_mtk_event_read_setup(uint32_t *r3, uint32_t *r4);
+int btv_mtk_endpoint_reset_setup(uint32_t *r3, uint32_t *r4, uint8_t data[4]);
+size_t btv_mtk_enable_command(uint8_t *out, size_t capacity);
+/* DONE means patch sections are complete, not that Bluetooth is enabled.
+ * The owner must wait for activation, set the endpoint reset option and
+ * enable the Bluetooth function, validating the corresponding replies. */
+/* Validates every section before publishing a plan. The owner may present a
+ * command repeatedly while busy; sent reserves it only after submission. */
+int btv_mtk_plan_open(btv_mtk_plan *plan, const uint8_t *image, size_t bytes, uint32_t now);
+size_t btv_mtk_plan_command(const btv_mtk_plan *plan, uint8_t *out, size_t capacity);
+int btv_mtk_plan_sent(btv_mtk_plan *plan, uint32_t now);
+/* All three observations are required and may arrive in any order. Events
+ * return 1 if consumed, 0 if unrelated/empty, and -1 for an error. */
+int btv_mtk_plan_usb_done(btv_mtk_plan *plan, int ok, uint32_t now);
+int btv_mtk_plan_hci_event(btv_mtk_plan *plan, const uint8_t *event, size_t bytes, uint32_t now);
+int btv_mtk_plan_wmt_event(btv_mtk_plan *plan, const uint8_t *event, size_t actual_bytes, uint32_t now);
+void btv_mtk_plan_tick(btv_mtk_plan *plan, uint32_t now);
+void btv_mtk_plan_abort(btv_mtk_plan *plan);
+
 /* Match only USB identities whose Intel version query is known. */
 int btv_hci_intel_usb(uint16_t vendor, uint16_t product);
 int btv_hci_bootstrap_intel_probe(btv_hci_bootstrap *boot);

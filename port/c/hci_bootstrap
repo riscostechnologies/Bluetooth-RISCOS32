@@ -62,6 +62,255 @@ static uint32_t read32(const uint8_t *p)
            (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24;
 }
 
+/* MediaTek 79xx firmware/WMT packet layout follows Linux btmtk.c.
+ * Copyright (C) 2021 MediaTek Inc.
+ *
+ * Permission to use, copy, modify, and/or distribute this software for any
+ * purpose with or without fee is hereby granted, provided that the above
+ * copyright notice and this permission notice appear in all copies.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+ * WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+ * MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ * ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+ * WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ * ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+ * OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+ *
+ * This planner is transport independent; it is deliberately not wired into
+ * USB until actual read lengths exist. */
+const char *btv_mtk_firmware_leaf(uint32_t chip, uint32_t revision, uint32_t flavor)
+{
+    if (chip == 0x7902u && (revision & 0xffu) == 0) return "mtk_7902_1_1";
+    if (chip == 0x7922u && (revision & 0xffu) == 0) return "mtk_7922_1_1";
+    if (chip == 0x7961u && (revision & 0xffu) == 1)
+        return (flavor & 0x80u) ? "mtk_7961_1a_2" : "mtk_7961_1_2";
+    return NULL;
+}
+
+int btv_mtk_register_read_setup(uint32_t address, uint32_t *r3, uint32_t *r4)
+{
+    if (r3 == NULL || r4 == NULL || r3 == r4) return 0;
+    *r3 = (address & 0xffff0000u) | 0x63c0u;
+    *r4 = (address & 0xffffu) | 0x00040000u;
+    return 1;
+}
+
+int btv_mtk_event_read_setup(uint32_t *r3, uint32_t *r4)
+{
+    if (r3 == NULL || r4 == NULL || r3 == r4) return 0;
+    *r3 = 0x003001c0u;
+    *r4 = 0x00400000u;
+    return 1;
+}
+
+int btv_mtk_endpoint_reset_setup(uint32_t *r3, uint32_t *r4, uint8_t data[4])
+{
+    if (r3 == NULL || r4 == NULL || r3 == r4 || data == NULL) return 0;
+    *r3 = 0x7401025eu;
+    *r4 = 0x00041890u;
+    data[0] = 1; data[1] = 0; data[2] = 1; data[3] = 0;
+    return 1;
+}
+
+size_t btv_mtk_enable_command(uint8_t *out, size_t capacity)
+{
+    static const uint8_t param[] = {1, 6, 2, 0, 0, 1};
+    return btv_hci_command(out, capacity, 0xfc6fu, param, sizeof param);
+}
+
+static void mtk_select_section(btv_mtk_plan *plan)
+{
+    while (plan->section < plan->count)
+    {
+        const uint8_t *map = plan->image + 96u + 64u * plan->section;
+        uint32_t length = read32(map + 16);
+        if (length != 0)
+        {
+            plan->offset = read32(map + 4);
+            plan->length = length;
+            plan->sent = 0;
+            plan->retries = 0;
+            plan->phase = BTV_MTK_QUERY;
+            return;
+        }
+        ++plan->section;
+    }
+    plan->phase = BTV_MTK_DONE;
+}
+
+int btv_mtk_plan_open(btv_mtk_plan *plan, const uint8_t *image, size_t bytes, uint32_t now)
+{
+    btv_mtk_plan candidate;
+    size_t table_end;
+    uint32_t count, i;
+    int downloadable = 0;
+    if (plan == NULL || image == NULL || bytes < 96u || bytes > UINT32_MAX) return 0;
+    count = read32(image + 44);
+    if (count == 0 || count > (bytes - 96u) / 64u) return 0;
+    table_end = 96u + (size_t)count * 64u;
+    for (i = 0; i < count; ++i)
+    {
+        const uint8_t *map = image + 96u + (size_t)i * 64u;
+        uint32_t offset = read32(map + 4), size = read32(map + 8);
+        uint32_t length = read32(map + 16);
+        if (offset > bytes || size > bytes - offset || length > size ||
+            (size != 0 && offset < table_end)) return 0;
+        if (length != 0) downloadable = 1;
+    }
+    if (!downloadable) return 0;
+    memset(&candidate, 0, sizeof candidate);
+    candidate.image = image; candidate.bytes = bytes; candidate.count = count;
+    candidate.changed = now;
+    mtk_select_section(&candidate);
+    *plan = candidate;
+    return 1;
+}
+
+size_t btv_mtk_plan_command(const btv_mtk_plan *plan, uint8_t *out, size_t capacity)
+{
+    uint8_t param[255], flag;
+    size_t payload;
+    if (plan == NULL || plan->image == NULL || plan->inflight || plan->section >= plan->count ||
+        (plan->phase != BTV_MTK_QUERY && plan->phase != BTV_MTK_DATA) ||
+        (plan->phase == BTV_MTK_DATA && plan->sent >= plan->length)) return 0;
+    param[0] = 1; param[1] = 1; /* WMT host-to-controller, patch download */
+    if (plan->phase == BTV_MTK_QUERY)
+    {
+        const uint8_t *map = plan->image + 96u + 64u * plan->section;
+        payload = 53;
+        param[4] = 0; param[5] = 0;
+        memcpy(param + 6, map + 12, 52);
+    }
+    else
+    {
+        payload = plan->length - plan->sent;
+        if (payload > 250u) payload = 250u;
+        flag = plan->sent == 0 ? 1u : (plan->sent + payload == plan->length ? 3u : 2u);
+        param[4] = flag;
+        memcpy(param + 5, plan->image + plan->offset + plan->sent, payload);
+    }
+    param[2] = (uint8_t)(payload + 1u);
+    param[3] = (uint8_t)((payload + 1u) >> 8);
+    return btv_hci_command(out, capacity, 0xfc6fu, param, payload + 5u);
+}
+
+void btv_mtk_plan_tick(btv_mtk_plan *plan, uint32_t now)
+{
+    if (plan == NULL) return;
+    if (plan->inflight && (uint32_t)(now - plan->changed) >= 5000u)
+    { plan->phase = BTV_MTK_FAILED; plan->inflight = 0; }
+    else if (plan->phase == BTV_MTK_DELAY && (uint32_t)(now - plan->changed) >= 100u)
+    { plan->phase = BTV_MTK_QUERY; plan->changed = now; }
+}
+
+int btv_mtk_plan_sent(btv_mtk_plan *plan, uint32_t now)
+{
+    if (plan == NULL || plan->image == NULL || plan->inflight || plan->section >= plan->count ||
+        (plan->phase != BTV_MTK_QUERY && plan->phase != BTV_MTK_DATA) ||
+        (plan->phase == BTV_MTK_DATA && plan->sent >= plan->length)) return 0;
+    plan->inflight = 1;
+    plan->usb_done = plan->hci_done = plan->wmt_done = plan->wmt_flag = 0;
+    plan->changed = now;
+    return 1;
+}
+
+static int mtk_failed(btv_mtk_plan *plan)
+{
+    plan->phase = BTV_MTK_FAILED;
+    plan->inflight = 0;
+    return -1;
+}
+
+static int mtk_advance(btv_mtk_plan *plan, uint32_t now)
+{
+    if (!plan->usb_done || !plan->hci_done || !plan->wmt_done) return 1;
+    plan->inflight = 0;
+    plan->changed = now;
+    if (plan->phase == BTV_MTK_QUERY)
+    {
+        if (plan->wmt_flag == 2)
+        { ++plan->section; mtk_select_section(plan); }
+        else if (plan->wmt_flag == 1)
+        {
+            if (++plan->retries >= 20u) return mtk_failed(plan);
+            plan->phase = BTV_MTK_DELAY;
+        }
+        else plan->phase = BTV_MTK_DATA;
+    }
+    else if (plan->phase == BTV_MTK_DATA)
+    {
+        uint32_t n = plan->length - plan->sent;
+        if (plan->wmt_flag == 1) return mtk_failed(plan);
+        if (n > 250u) n = 250u;
+        plan->sent += n;
+        if (plan->sent == plan->length)
+        { ++plan->section; mtk_select_section(plan); }
+    }
+    else return mtk_failed(plan);
+    return 1;
+}
+
+int btv_mtk_plan_usb_done(btv_mtk_plan *plan, int ok, uint32_t now)
+{
+    if (plan == NULL) return -1;
+    btv_mtk_plan_tick(plan, now);
+    if (plan->phase == BTV_MTK_FAILED) return -1;
+    if (!plan->inflight || plan->usb_done) return 0;
+    if (!ok) return mtk_failed(plan);
+    plan->usb_done = 1;
+    return mtk_advance(plan, now);
+}
+
+int btv_mtk_plan_hci_event(btv_mtk_plan *plan, const uint8_t *event, size_t bytes, uint32_t now)
+{
+    uint16_t opcode;
+    uint8_t status;
+    if (plan == NULL) return -1;
+    btv_mtk_plan_tick(plan, now);
+    if (plan->phase == BTV_MTK_FAILED) return -1;
+    if (!plan->inflight || plan->hci_done) return 0;
+    if (event == NULL || bytes < 2) return mtk_failed(plan);
+    if (event[0] != 0x0e && event[0] != 0x0f) return 0;
+    if ((size_t)event[1] + 2u != bytes || bytes < 5) return mtk_failed(plan);
+    if (event[0] == 0x0e)
+    {
+        opcode = read16(event + 3);
+        if (opcode != 0xfc6fu) return 0;
+        if (bytes != 6) return mtk_failed(plan);
+        status = event[5];
+    }
+    else
+    {
+        if (bytes != 6) return mtk_failed(plan);
+        opcode = read16(event + 4);
+        if (opcode != 0xfc6fu) return 0;
+        status = event[2];
+    }
+    if (status != 0) return mtk_failed(plan);
+    plan->hci_done = 1;
+    return mtk_advance(plan, now);
+}
+
+int btv_mtk_plan_wmt_event(btv_mtk_plan *plan, const uint8_t *event, size_t bytes, uint32_t now)
+{
+    if (plan == NULL) return -1;
+    btv_mtk_plan_tick(plan, now);
+    if (plan->phase == BTV_MTK_FAILED) return -1;
+    if (!plan->inflight || plan->wmt_done || bytes == 0) return 0;
+    if (event == NULL || bytes < 7 || bytes > 64 || event[0] != 0xe4 ||
+        (size_t)event[1] + 2u != bytes || event[2] != 2 || event[3] != 1 ||
+        read16(event + 4) != bytes - 6u || event[6] > 2) return mtk_failed(plan);
+    plan->wmt_done = 1;
+    plan->wmt_flag = event[6];
+    return mtk_advance(plan, now);
+}
+
+void btv_mtk_plan_abort(btv_mtk_plan *plan)
+{
+    if (plan != NULL) (void)mtk_failed(plan);
+}
+
 /* Intel SFI transport boundaries from FreeBSD iwmbtfw. These functions
  * inspect the documented container, not the controller firmware itself;
  * all signed image bytes are sent as supplied and are never modified. */

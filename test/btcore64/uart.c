@@ -370,6 +370,199 @@ static void realtek_v2_checks(void)
     }
 }
 
+static void mtk_put32(uint8_t *p, uint32_t n)
+{ p[0]=(uint8_t)n; p[1]=(uint8_t)(n>>8); p[2]=(uint8_t)(n>>16); p[3]=(uint8_t)(n>>24); }
+
+static int mtk_ack(btv_mtk_plan *plan, uint32_t now, uint8_t flag, int order)
+{
+    static const uint8_t complete[]={0x0e,4,1,0x6f,0xfc,0};
+    uint8_t event[]={0xe4,5,2,1,1,0,0};
+    event[6]=flag;
+    if (order) return btv_mtk_plan_wmt_event(plan,event,sizeof event,now)==1 &&
+        btv_mtk_plan_hci_event(plan,complete,sizeof complete,now)==1 &&
+        btv_mtk_plan_usb_done(plan,1,now)==1;
+    return btv_mtk_plan_usb_done(plan,1,now)==1 &&
+        btv_mtk_plan_hci_event(plan,complete,sizeof complete,now)==1 &&
+        btv_mtk_plan_wmt_event(plan,event,sizeof event,now)==1;
+}
+
+static void mediatek_plan_checks(void)
+{
+    uint8_t image[793], bad[sizeof image], command[260], again[260];
+    uint8_t data[4], wmt[]={0xe4,5,2,1,1,0,0}, complete[]={0x0e,4,1,0x6f,0xfc,0};
+    static const uint8_t status[]={0x0f,4,0,1,0x6f,0xfc};
+    static const uint8_t other[]={0x0e,4,1,3,0x0c,0};
+    btv_mtk_plan plan, copy, untouched;
+    uint32_t r3=0, r4=0, now=0xfffffff0u;
+    size_t i, n; unsigned int attempt;
+    CHECK("MT7902 exact firmware identity",strcmp(btv_mtk_firmware_leaf(0x7902,0x100,0),"mtk_7902_1_1")==0);
+    CHECK("MT7922 exact firmware identity",strcmp(btv_mtk_firmware_leaf(0x7922,0,0),"mtk_7922_1_1")==0);
+    CHECK("MT7961 revision and flavor select distinct files",
+          strcmp(btv_mtk_firmware_leaf(0x7961,1,0),"mtk_7961_1_2")==0 &&
+          strcmp(btv_mtk_firmware_leaf(0x7961,1,0x80),"mtk_7961_1a_2")==0);
+    CHECK("unknown MediaTek revisions do not select guessed images",
+          !btv_mtk_firmware_leaf(0x7961,0,0) && !btv_mtk_firmware_leaf(0x7925,0,0));
+    CHECK("MediaTek register setup packs vendor read and exact address",
+          btv_mtk_register_read_setup(0x70010200u,&r3,&r4) && r3==0x700163c0u && r4==0x00040200u);
+    CHECK("MediaTek WMT event request is bounded to 64 bytes",
+          btv_mtk_event_read_setup(&r3,&r4) && r3==0x003001c0u && r4==0x00400000u);
+    CHECK("MediaTek endpoint reset option encodes value and data",
+          btv_mtk_endpoint_reset_setup(&r3,&r4,data) && r3==0x7401025eu && r4==0x00041890u &&
+          data[0]==1 && data[1]==0 && data[2]==1 && data[3]==0);
+    r3=123; CHECK("request setup rejects aliased outputs without writing",
+          !btv_mtk_register_read_setup(0,&r3,&r3) && r3==123);
+    { static const uint8_t enable[]={0x6f,0xfc,6,1,6,2,0,0,1};
+      CHECK("MediaTek function-enable command has the documented WMT format",
+            btv_mtk_enable_command(command,sizeof command)==sizeof enable &&
+            memcmp(command,enable,sizeof enable)==0); }
+    memset(command,0xa5,sizeof command);
+    CHECK("MediaTek function-enable short buffer stays unchanged",
+          btv_mtk_enable_command(command,8)==0 && command[0]==0xa5);
+    memset(image,0,sizeof image); mtk_put32(image+44,3);
+    mtk_put32(image+96+4,288); mtk_put32(image+96+8,501); mtk_put32(image+96+16,501);
+    mtk_put32(image+160+4,789); mtk_put32(image+160+8,4); mtk_put32(image+160+16,4);
+    mtk_put32(image+224+4,793);
+    for(i=288;i<sizeof image;i++) image[i]=(uint8_t)(i*17u);
+    memset(&plan,0xa5,sizeof plan); untouched=plan;
+    { btv_mtk_plan blank; memset(&blank,0,sizeof blank);
+      CHECK("unopened MediaTek plan cannot submit",!btv_mtk_plan_sent(&blank,now)); }
+    CHECK("MediaTek short header fails without publishing",!btv_mtk_plan_open(&plan,image,95,now) &&
+          memcmp(&plan,&untouched,sizeof plan)==0);
+    memcpy(bad,image,sizeof bad); mtk_put32(bad+44,0xffffffffu);
+    CHECK("MediaTek section-count overflow fails without publishing",!btv_mtk_plan_open(&plan,bad,sizeof bad,now) &&
+          memcmp(&plan,&untouched,sizeof plan)==0);
+    memcpy(bad,image,sizeof bad); mtk_put32(bad+96+4,0xfffffff0u);
+    CHECK("MediaTek out-of-range section fails before any output",!btv_mtk_plan_open(&plan,bad,sizeof bad,now));
+    memcpy(bad,image,sizeof bad); mtk_put32(bad+96+4,100);
+    CHECK("MediaTek section cannot overlap its map",!btv_mtk_plan_open(&plan,bad,sizeof bad,now));
+    memcpy(bad,image,sizeof bad); mtk_put32(bad+160+16,5);
+    CHECK("MediaTek download cannot exceed section size",!btv_mtk_plan_open(&plan,bad,sizeof bad,now));
+    { int rejected=1;
+      for (i=0;i<sizeof image;i++) if (btv_mtk_plan_open(&copy,image,i,now)) {rejected=0;break;}
+      CHECK("all truncated MediaTek images are rejected",rejected); }
+    {
+      static const uint8_t orders[6][3]={{0,1,2},{0,2,1},{1,0,2},{1,2,0},{2,0,1},{2,1,0}};
+      int good=1; unsigned int a,j;
+      for(a=0;a<6 && good;a++) {
+        if (!btv_mtk_plan_open(&copy,image,sizeof image,now) || !btv_mtk_plan_sent(&copy,now)) {good=0;break;}
+        for(j=0;j<3;j++) {
+          int result=orders[a][j]==0 ? btv_mtk_plan_usb_done(&copy,1,now) :
+              orders[a][j]==1 ? btv_mtk_plan_hci_event(&copy,complete,sizeof complete,now) :
+                                btv_mtk_plan_wmt_event(&copy,wmt,sizeof wmt,now);
+          if (result!=1 || (j<2 && (copy.phase!=BTV_MTK_QUERY || !copy.inflight))) {good=0;break;}
+        }
+        if(copy.phase!=BTV_MTK_DATA || copy.inflight) good=0;
+      }
+      CHECK("all six MediaTek completion orders wait for all three signals",good);
+    }
+    CHECK("MediaTek valid complete section table opens",btv_mtk_plan_open(&plan,image,sizeof image,now) &&
+          plan.phase==BTV_MTK_QUERY && plan.section==0);
+    memset(command,0xa5,sizeof command);
+    CHECK("MediaTek query does not partially write a short buffer",
+          btv_mtk_plan_command(&plan,command,60)==0 && command[0]==0xa5);
+    n=btv_mtk_plan_command(&plan,command,sizeof command);
+    CHECK("MediaTek query packs WMT header and untouched map data",n==61 &&
+          command[0]==0x6f && command[1]==0xfc && command[2]==58 &&
+          command[3]==1 && command[4]==1 && command[5]==54 && command[6]==0 &&
+          command[7]==0 && command[8]==0 && memcmp(command+9,image+108,52)==0 &&
+          btv_mtk_plan_command(&plan,again,sizeof again)==n && memcmp(command,again,n)==0);
+    CHECK("MediaTek command records submission",btv_mtk_plan_sent(&plan,now) &&
+          !btv_mtk_plan_sent(&plan,now) && btv_mtk_plan_command(&plan,again,sizeof again)==0);
+    CHECK("empty MediaTek control-IN is pending",btv_mtk_plan_wmt_event(&plan,NULL,0,now)==0 && plan.inflight);
+    CHECK("unrelated HCI completion does not advance",btv_mtk_plan_hci_event(&plan,other,sizeof other,now)==0 && plan.inflight);
+    copy=plan; CHECK("short WMT event fails rather than guessing a length",
+          btv_mtk_plan_wmt_event(&copy,wmt,6,now)<0 && copy.phase==BTV_MTK_FAILED);
+    copy=plan; wmt[4]=2; CHECK("inconsistent WMT length fails",
+          btv_mtk_plan_wmt_event(&copy,wmt,sizeof wmt,now)<0 && copy.phase==BTV_MTK_FAILED); wmt[4]=1;
+    copy=plan; wmt[3]=7; CHECK("unexpected WMT opcode fails closed",
+          btv_mtk_plan_wmt_event(&copy,wmt,sizeof wmt,now)<0 && copy.phase==BTV_MTK_FAILED); wmt[3]=1;
+    copy=plan; wmt[6]=3; CHECK("unknown WMT status fails closed",
+          btv_mtk_plan_wmt_event(&copy,wmt,sizeof wmt,now)<0 && copy.phase==BTV_MTK_FAILED); wmt[6]=0;
+    copy=plan; CHECK("truncated matching HCI acknowledgement fails",
+          btv_mtk_plan_hci_event(&copy,complete,sizeof complete-1,now)<0 && copy.phase==BTV_MTK_FAILED);
+    copy=plan; complete[5]=1; CHECK("rejected HCI command fails",
+          btv_mtk_plan_hci_event(&copy,complete,sizeof complete,now)<0 && copy.phase==BTV_MTK_FAILED); complete[5]=0;
+    copy=plan; CHECK("uncertain USB control transfer is never retried",
+          btv_mtk_plan_usb_done(&copy,0,now)<0 && copy.phase==BTV_MTK_FAILED &&
+          btv_mtk_plan_command(&copy,again,sizeof again)==0);
+    copy=plan; btv_mtk_plan_tick(&copy,now+5000u);
+    CHECK("MediaTek response timeout works across clock wrap",copy.phase==BTV_MTK_FAILED);
+    CHECK("MediaTek vendor reply may arrive before HCI and USB completion",
+          btv_mtk_plan_wmt_event(&plan,wmt,sizeof wmt,now)==1 && plan.phase==BTV_MTK_QUERY &&
+          btv_mtk_plan_hci_event(&plan,status,sizeof status,now)==1 && plan.inflight &&
+          btv_mtk_plan_usb_done(&plan,1,now)==1 && plan.phase==BTV_MTK_DATA);
+    n=btv_mtk_plan_command(&plan,command,sizeof command);
+    CHECK("first MediaTek chunk is 250 bytes with start flag",n==258 && command[2]==255 &&
+          command[5]==251 && command[6]==0 && command[7]==1 && memcmp(command+8,image+288,250)==0);
+    CHECK("MediaTek first chunk submitted",btv_mtk_plan_sent(&plan,now));
+    copy=plan; CHECK("unexpected in-progress reply during payload fails",
+          !mtk_ack(&copy,now,1,0) && copy.phase==BTV_MTK_FAILED);
+    CHECK("MediaTek first chunk acknowledged",mtk_ack(&plan,now,0,0) && plan.sent==250);
+    n=btv_mtk_plan_command(&plan,command,sizeof command);
+    CHECK("second MediaTek chunk has continue flag",n==258 && command[7]==2 &&
+          memcmp(command+8,image+538,250)==0 && btv_mtk_plan_sent(&plan,now) && mtk_ack(&plan,now,0,1));
+    n=btv_mtk_plan_command(&plan,command,sizeof command);
+    CHECK("final MediaTek chunk has end flag",n==9 && command[7]==3 && command[8]==image[788] &&
+          btv_mtk_plan_sent(&plan,now) && mtk_ack(&plan,now,2,0) && plan.section==1 && plan.phase==BTV_MTK_QUERY);
+    copy=plan;
+    CHECK("already-patched MediaTek section is skipped",btv_mtk_plan_sent(&copy,now) && mtk_ack(&copy,now,2,1) && copy.phase==BTV_MTK_DONE);
+    CHECK("small MediaTek section is queried",btv_mtk_plan_sent(&plan,now) && mtk_ack(&plan,now,0,0));
+    n=btv_mtk_plan_command(&plan,command,sizeof command);
+    CHECK("single MediaTek chunk follows first-block flag",n==12 && command[7]==1 &&
+          memcmp(command+8,image+789,4)==0 && btv_mtk_plan_sent(&plan,now) &&
+          mtk_ack(&plan,now,0,0) && plan.phase==BTV_MTK_DONE);
+    CHECK("completed MediaTek plan cannot submit more",!btv_mtk_plan_sent(&plan,now) &&
+          btv_mtk_plan_command(&plan,command,sizeof command)==0);
+    CHECK("retry fixture reopens",btv_mtk_plan_open(&plan,image,sizeof image,now));
+    for(attempt=0;attempt<20;attempt++) {
+        if (!btv_mtk_plan_sent(&plan,now) || mtk_ack(&plan,now,1,0)<0) break;
+        if (plan.phase==BTV_MTK_FAILED) break;
+        btv_mtk_plan_tick(&plan,now+99); if (plan.phase!=BTV_MTK_DELAY) break;
+        now+=100; btv_mtk_plan_tick(&plan,now);
+    }
+    CHECK("MediaTek busy section retries at most 20 times",plan.phase==BTV_MTK_FAILED && attempt==19);
+    CHECK("MediaTek plan can be reopened after failure",btv_mtk_plan_open(&plan,image,sizeof image,now));
+    btv_mtk_plan_abort(&plan);
+    CHECK("aborted MediaTek plan cannot send",plan.phase==BTV_MTK_FAILED && !btv_mtk_plan_sent(&plan,now));
+}
+
+static void mediatek_real_fixture_checks(void)
+{
+    static const char *names[]={"BT_RAM_CODE_MT7902_1_1_hdr.bin","BT_RAM_CODE_MT7922_1_1_hdr.bin",
+        "BT_RAM_CODE_MT7961_1_2_hdr.bin","BT_RAM_CODE_MT7961_1a_2_hdr.bin"};
+    const char *dir=getenv("BTV_MTK_FIXTURE_DIR"); unsigned int i;
+    if (!dir || !*dir) { printf("MediaTek real images: skipped (no fixture directory)\n"); return; }
+    for(i=0;i<sizeof names/sizeof names[0];++i) {
+        char path[512]; FILE *file; long length; uint8_t *image, cmd[260];
+        btv_mtk_plan plan; size_t n, total=0; unsigned int packets=0, queries=0; uint32_t now=1;
+        snprintf(path,sizeof path,"%s/%s",dir,names[i]); file=fopen(path,"rb");
+        CHECK("MediaTek real image is readable",file!=NULL); if (!file) continue;
+        if (fseek(file,0,SEEK_END) || (length=ftell(file))<0 || fseek(file,0,SEEK_SET)) {fclose(file);CHECK("MediaTek real image length",0);continue;}
+        image=malloc((size_t)length); if (!image || fread(image,1,(size_t)length,file)!=(size_t)length) {
+            free(image);fclose(file);CHECK("MediaTek real image data",0);continue;
+        }
+        fclose(file);
+        { int valid=btv_mtk_plan_open(&plan,image,(size_t)length,now);
+          CHECK("MediaTek real image passes full section validation",valid);
+          if (!valid) {free(image);continue;} }
+        while ((plan.phase==BTV_MTK_QUERY || plan.phase==BTV_MTK_DATA) && packets<10000) {
+            uint32_t offset=plan.offset, sent=plan.sent, remain=plan.length-plan.sent;
+            int query=plan.phase==BTV_MTK_QUERY;
+            n=btv_mtk_plan_command(&plan,cmd,sizeof cmd);
+            if (query) { if (n!=61 || memcmp(cmd+9,image+96u+64u*plan.section+12u,52)) break; ++queries; }
+            else { size_t part=remain>250?250:remain;
+                if (n!=part+8 || memcmp(cmd+8,image+offset+sent,part)) break;
+                total+=part; ++packets;
+            }
+            if (!btv_mtk_plan_sent(&plan,now) || !mtk_ack(&plan,now,0,(int)(packets&1))) break;
+            ++now;
+        }
+        CHECK("MediaTek real image data is planned byte-for-byte through all sections",
+              plan.phase==BTV_MTK_DONE && queries==2 && packets>1000 && total>400000);
+        free(image);
+    }
+}
+
 static void intel_sfi_checks(void)
 {
     uint8_t image[964 + 256], command[260], type, type_again;
@@ -1226,6 +1419,8 @@ int main(void)
     realtek_8723a_checks();
     realtek_v2_checks();
     realtek_v2_bootstrap();
+    mediatek_plan_checks();
+    mediatek_real_fixture_checks();
     intel_bootstrap();
     intel_firmware_selection();
     intel_transfer_checks();

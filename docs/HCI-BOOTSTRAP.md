@@ -66,6 +66,37 @@ host simulations; physical hardware remains unverified.
 The HCD command framing and timing follow the published
 [LM Technologies firmware patch guide](https://wiki.lm-technologies.com/firmware-patch-guide-lm506/).
 
+## MediaTek USB firmware planner (not connected)
+
+A transport-independent planner validates the complete section table and emits
+WMT firmware commands for selected MT7902, MT7922 and MT7961 firmware layouts.
+The planner accepts a control-IN event only with its actual USB transfer length
+and waits for USB submission completion, the HCI acknowledgement and the WMT
+reply in any order before advancing. Busy sections are retried after 100 ms,
+up to 20 attempts; ambiguous output failures, malformed replies and timeouts
+stop the plan. Finishing the patch sections is not the end of controller
+startup: the eventual owner must wait for activation, write the endpoint reset
+option and enable the Bluetooth function, validating the replies. The owner
+retains the image and must drain its USB requests before discarding related
+buffers.
+
+The planner is deliberately not connected to the native USB backend and does
+not yet provide MediaTek controller support. The bundled USBDriver does not
+report control-IN lengths; see `NATIVE-USB-BACKEND.md`. Firmware images are
+not distributed with this planner. Synthetic host checks run normally. To add
+checks using locally obtained, unmodified linux-firmware images, set
+`BTV_MTK_FIXTURE_DIR` to a directory containing these uncompressed files before
+running `sh test/btcore64/run.sh`:
+
+- `BT_RAM_CODE_MT7902_1_1_hdr.bin`
+- `BT_RAM_CODE_MT7922_1_1_hdr.bin`
+- `BT_RAM_CODE_MT7961_1_2_hdr.bin`
+- `BT_RAM_CODE_MT7961_1a_2_hdr.bin`
+
+The formats and WMT commands are referenced against the ISC-licensed
+[MediaTek btmtk.c](https://github.com/torvalds/linux/blob/master/drivers/bluetooth/btmtk.c).
+Hardware use and the eventual RISC OS control-IN interface remain unverified.
+
 ## Returned information
 
 Snapshot publishes copied information only after every required response has
