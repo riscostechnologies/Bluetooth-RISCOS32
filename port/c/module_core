@@ -279,6 +279,16 @@ static int intel_usb_probe(void)
            btv_hci_intel_usb(info.vendor, info.product);
 }
 
+static int mtk_usb_probe(void)
+{
+    btv_host_bridge_info info;
+    /* Probe only known 79xx identities, then require the new provider before
+     * changing startup for an already-running adapter. Register reads later
+     * select the exact firmware and reject unknown controller revisions. */
+    return btv_host_bridge_inspect(&info) && btv_mtk_usb(info.vendor, info.product) &&
+           btv_host_bridge_usb_control_supported();
+}
+
 static const uint8_t *intel_firmware_load(const char *leaf, uint32_t *bytes)
 {
     return read_firmware(btv_hci_intel_firmware_alias(leaf), bytes);
@@ -854,6 +864,7 @@ void btm_init(void *pw)
     btc_vendor_requires_rom = vendor_requires_rom;
     btc_intel_usb_probe = intel_usb_probe;
     btc_bcm_usb_probe = bcm_usb_probe;
+    btc_mtk_usb_probe = mtk_usb_probe;
     btc_intel_firmware = intel_firmware_load;
     btc_intel_firmware_release = btm_firmware_free;
     btc_vendor_release = release_vendor_patch;

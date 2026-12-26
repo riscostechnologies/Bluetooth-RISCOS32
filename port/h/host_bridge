@@ -66,6 +66,7 @@ int btv_host_bridge_submit(unsigned int kind, const uint8_t *data,
                            uint32_t *ticket, uint32_t *windows_error);
 /* Vendor request words use the DeviceFS USB setup layout. Control reads
  * require a provider that guarantees actual lengths and owned DMA buffers. */
+int btv_host_bridge_usb_control_supported(void);
 int btv_host_bridge_usb_control(uint32_t request_word, uint32_t length_word,
                                 const uint8_t *data, uint32_t bytes,
                                 uint32_t *ticket);

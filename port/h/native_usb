@@ -88,6 +88,7 @@ int btv_native_usb_voice(btv_native_usb *transport, uint8_t alternate);
 int btv_native_usb_submit(btv_native_usb *transport, unsigned int kind,
                           const uint8_t *data, uint32_t bytes,
                           uint32_t packets, uint32_t *ticket);
+int btv_native_usb_control_supported(btv_native_usb *transport);
 int btv_native_usb_control(btv_native_usb *transport, uint32_t request_word,
                            uint32_t length_word, const uint8_t *data,
                            uint32_t bytes, uint32_t *ticket);

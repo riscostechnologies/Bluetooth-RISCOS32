@@ -77,8 +77,15 @@ static uint32_t read32(const uint8_t *p)
  * ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
  * OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
  *
- * This planner is transport independent; it is deliberately not wired into
- * USB until actual read lengths exist. */
+ * The startup owner requires a USB provider with safe control reads and
+ * actual transfer lengths before submitting these packets. */
+int btv_mtk_usb(uint16_t vendor, uint16_t product)
+{
+    return (vendor == 0x0489u && (product == 0xe0d8u || product == 0xe0c8u)) ||
+           (vendor == 0x0e8du && (product == 0x7902u || product == 0x7961u)) ||
+           (vendor == 0x13d3u && product == 0x3579u);
+}
+
 const char *btv_mtk_firmware_leaf(uint32_t chip, uint32_t revision, uint32_t flavor)
 {
     if (chip == 0x7902u && (revision & 0xffu) == 0) return "mtk_7902_1_1";
@@ -310,6 +317,205 @@ void btv_mtk_plan_abort(btv_mtk_plan *plan)
 {
     if (plan != NULL) (void)mtk_failed(plan);
 }
+
+/* The owner submits the actions asynchronously. Control reads may complete
+ * before or after the HCI command transfer and its interrupt acknowledgement. */
+static int mtk_start_fail(btv_mtk_startup *startup)
+{
+    startup->phase = BTV_MTK_START_FAILED;
+    return -1;
+}
+
+void btv_mtk_startup_begin(btv_mtk_startup *startup, uint32_t now)
+{
+    if (startup == NULL) return;
+    memset(startup, 0, sizeof(*startup));
+    startup->phase = BTV_MTK_ID_CHIP;
+    startup->changed = now;
+}
+
+static int mtk_start_tick(btv_mtk_startup *s, uint32_t now)
+{
+    if (s->phase == BTV_MTK_START_FAILED) return -1;
+    if ((s->ctrl_pending && (uint32_t)(now - s->ctrl_started) >= 5000u) ||
+        (s->command_pending && (uint32_t)(now - s->command_started) >= 5000u))
+        return mtk_start_fail(s);
+    if (s->phase == BTV_MTK_PATCHING)
+    {
+        btv_mtk_plan_tick(&s->plan, now);
+        if (s->plan.phase == BTV_MTK_FAILED) return mtk_start_fail(s);
+        if (s->plan.phase == BTV_MTK_DONE)
+        {
+            s->phase = BTV_MTK_ACTIVATING;
+            s->changed = now;
+        }
+    }
+    if (s->phase == BTV_MTK_ACTIVATING && (uint32_t)(now - s->changed) >= 100u)
+    {
+        s->phase = BTV_MTK_ENDPOINT_RESET;
+        s->changed = now;
+    }
+    if (s->phase == BTV_MTK_ENABLING && s->enable_sent &&
+        (uint32_t)(now - s->changed) >= 5000u)
+        return mtk_start_fail(s);
+    if (s->phase == BTV_MTK_ENABLING && s->enable_usb &&
+        s->enable_hci && s->enable_wmt)
+        s->phase = BTV_MTK_START_DONE;
+    return 0;
+}
+
+int btv_mtk_startup_next(btv_mtk_startup *s, uint32_t now, btv_mtk_action *a)
+{
+    uint32_t address;
+    if (s == NULL || a == NULL || mtk_start_tick(s, now) < 0) return -1;
+    memset(a, 0, sizeof(*a));
+    if (s->phase <= BTV_MTK_ID_FLAVOR && !s->ctrl_pending)
+    {
+        address = s->phase == BTV_MTK_ID_CHIP ? 0x70010200u :
+                  s->phase == BTV_MTK_ID_REVISION ? 0x80021004u : 0x70010020u;
+        (void)btv_mtk_register_read_setup(address, &a->request_word, &a->length_word);
+        a->kind = BTV_MTK_ACTION_CONTROL_IN; a->bytes = 4; return 1;
+    }
+    if (s->phase == BTV_MTK_NEED_IMAGE)
+    { a->kind = BTV_MTK_ACTION_IMAGE; return 1; }
+    if (s->phase == BTV_MTK_PATCHING && !s->plan.inflight && !s->command_pending)
+    {
+        a->bytes = (uint32_t)btv_mtk_plan_command(&s->plan, a->data, sizeof(a->data));
+        if (a->bytes != 0) { a->kind = BTV_MTK_ACTION_COMMAND; return 1; }
+    }
+    if (s->phase == BTV_MTK_ENDPOINT_RESET && !s->ctrl_pending)
+    {
+        (void)btv_mtk_endpoint_reset_setup(&a->request_word, &a->length_word, a->data);
+        a->kind = BTV_MTK_ACTION_CONTROL_OUT; a->bytes = 4; return 1;
+    }
+    if (s->phase == BTV_MTK_ENABLING && !s->enable_sent && !s->command_pending)
+    {
+        a->bytes = (uint32_t)btv_mtk_enable_command(a->data, sizeof(a->data));
+        a->kind = BTV_MTK_ACTION_COMMAND; return 1;
+    }
+    if (!s->ctrl_pending &&
+        ((s->phase == BTV_MTK_PATCHING && s->plan.inflight && !s->plan.wmt_done) ||
+         (s->phase == BTV_MTK_ENABLING && s->enable_sent && !s->enable_wmt)) &&
+        (!s->delay_read || (int32_t)(now - s->next_read) >= 0))
+    {
+        (void)btv_mtk_event_read_setup(&a->request_word, &a->length_word);
+        a->kind = BTV_MTK_ACTION_CONTROL_IN; a->bytes = 64; return 1;
+    }
+    return 0;
+}
+
+int btv_mtk_startup_sent(btv_mtk_startup *s, uint8_t kind, uint32_t now)
+{
+    btv_mtk_action action;
+    if (btv_mtk_startup_next(s, now, &action) != 1 || action.kind != kind ||
+        kind == BTV_MTK_ACTION_IMAGE) return 0;
+    if (kind == BTV_MTK_ACTION_COMMAND)
+    {
+        if (s->phase == BTV_MTK_PATCHING && !btv_mtk_plan_sent(&s->plan, now)) return 0;
+        if (s->phase == BTV_MTK_ENABLING) { s->enable_sent = 1; s->changed = now; }
+        s->command_pending = 1; s->command_started = now;
+    }
+    else { s->ctrl_pending = 1; s->ctrl_started = now; s->delay_read = 0; }
+    return 1;
+}
+
+const char *btv_mtk_startup_firmware(const btv_mtk_startup *s)
+{
+    return s != NULL && s->phase == BTV_MTK_NEED_IMAGE ?
+           btv_mtk_firmware_leaf(s->chip, s->revision, s->flavor) : NULL;
+}
+
+int btv_mtk_startup_image(btv_mtk_startup *s, const uint8_t *image,
+                          size_t bytes, uint32_t now)
+{
+    if (s == NULL || s->phase != BTV_MTK_NEED_IMAGE) return 0;
+    if (!btv_mtk_plan_open(&s->plan, image, bytes, now)) return mtk_start_fail(s);
+    s->phase = BTV_MTK_PATCHING; s->changed = now; return 1;
+}
+
+int btv_mtk_startup_control_done(btv_mtk_startup *s, int ok,
+                                 const uint8_t *data, size_t bytes, uint32_t now)
+{
+    int result;
+    if (s == NULL || mtk_start_tick(s, now) < 0) return -1;
+    if (!s->ctrl_pending) return 0;
+    s->ctrl_pending = 0;
+    if (!ok) return mtk_start_fail(s);
+    if (s->phase <= BTV_MTK_ID_FLAVOR)
+    {
+        if (bytes != 4 || data == NULL) return mtk_start_fail(s);
+        if (s->phase == BTV_MTK_ID_CHIP) s->chip = read32(data);
+        else if (s->phase == BTV_MTK_ID_REVISION) s->revision = read32(data);
+        else s->flavor = read32(data);
+        ++s->phase; s->changed = now;
+        if (s->phase == BTV_MTK_NEED_IMAGE && btv_mtk_startup_firmware(s) == NULL)
+            return mtk_start_fail(s);
+        return 1;
+    }
+    if (s->phase == BTV_MTK_ENDPOINT_RESET)
+    {
+        if (bytes != 4) return mtk_start_fail(s);
+        s->phase = BTV_MTK_ENABLING; s->changed = now; return 1;
+    }
+    if (s->phase != BTV_MTK_PATCHING && s->phase != BTV_MTK_ENABLING)
+        return mtk_start_fail(s);
+    if (bytes == 0) { s->delay_read = 1; s->next_read = now + 1u; return 1; }
+    if (s->phase == BTV_MTK_PATCHING)
+    {
+        result = btv_mtk_plan_wmt_event(&s->plan, data, bytes, now);
+        if (result != 1) return mtk_start_fail(s);
+    }
+    else
+    {
+        if (data == NULL || bytes != 7 || data[0] != 0xe4 || data[1] != 5 ||
+            data[2] != 2 || data[3] != 6 || read16(data + 4) != 1 || data[6] != 0)
+            return mtk_start_fail(s);
+        s->enable_wmt = 1;
+    }
+    return mtk_start_tick(s, now) < 0 ? -1 : 1;
+}
+
+int btv_mtk_startup_command_done(btv_mtk_startup *s, int ok, uint32_t now)
+{
+    if (s == NULL || mtk_start_tick(s, now) < 0) return -1;
+    if (!s->command_pending) return 0;
+    s->command_pending = 0;
+    if (!ok) return mtk_start_fail(s);
+    if (s->phase == BTV_MTK_PATCHING)
+    { if (btv_mtk_plan_usb_done(&s->plan, 1, now) != 1) return mtk_start_fail(s); }
+    else if (s->phase == BTV_MTK_ENABLING) s->enable_usb = 1;
+    else return mtk_start_fail(s);
+    return mtk_start_tick(s, now) < 0 ? -1 : 1;
+}
+
+int btv_mtk_startup_hci_event(btv_mtk_startup *s, const uint8_t *e,
+                              size_t bytes, uint32_t now)
+{
+    int result;
+    if (s == NULL || mtk_start_tick(s, now) < 0) return -1;
+    if (s->phase == BTV_MTK_PATCHING)
+    {
+        result = btv_mtk_plan_hci_event(&s->plan, e, bytes, now);
+        if (result < 0) return mtk_start_fail(s);
+        if (mtk_start_tick(s, now) < 0) return -1;
+        return result;
+    }
+    if (s->phase != BTV_MTK_ENABLING || !s->enable_sent || s->enable_hci) return 0;
+    if (e == NULL || bytes < 2) return mtk_start_fail(s);
+    if (e[0] != 0x0e && e[0] != 0x0f) return 0;
+    if ((size_t)e[1] + 2u != bytes || bytes < (e[0] == 0x0e ? 5u : 6u))
+        return mtk_start_fail(s);
+    if (read16(e + (e[0] == 0x0e ? 3 : 4)) != 0xfc6fu) return 0;
+    if (bytes != 6 || e[e[0] == 0x0e ? 5 : 2] != 0) return mtk_start_fail(s);
+    s->enable_hci = 1;
+    return mtk_start_tick(s, now) < 0 ? -1 : 1;
+}
+
+void btv_mtk_startup_abort(btv_mtk_startup *startup)
+{
+    if (startup != NULL) (void)mtk_start_fail(startup);
+}
+
 
 /* Intel SFI transport boundaries from FreeBSD iwmbtfw. These functions
  * inspect the documented container, not the controller firmware itself;

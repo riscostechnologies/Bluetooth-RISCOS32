@@ -66,37 +66,44 @@ host simulations; physical hardware remains unverified.
 The HCD command framing and timing follow the published
 [LM Technologies firmware patch guide](https://wiki.lm-technologies.com/firmware-patch-guide-lm506/).
 
-## MediaTek USB firmware planner (not connected)
+## Experimental MediaTek USB startup
 
-A transport-independent planner validates the complete section table and emits
-WMT firmware commands for selected MT7902, MT7922 and MT7961 firmware layouts.
-The planner accepts a control-IN event only with its actual USB transfer length
-and waits for USB submission completion, the HCI acknowledgement and the WMT
-reply in any order before advancing. Busy sections are retried after 100 ms,
-up to 20 attempts; ambiguous output failures, malformed replies and timeouts
-stop the plan. Finishing the patch sections is not the end of controller
-startup: the eventual owner must wait for activation, write the endpoint reset
-option and enable the Bluetooth function, validating the replies. The owner
-retains the image and must drain its USB requests before discarding related
-buffers.
+The startup sequence identifies selected MT7902, MT7922 and MT7961 controllers
+from their registers, chooses a matching firmware revision, and validates the
+entire section table before sending anything. Each WMT command waits for USB
+completion, its HCI acknowledgement and the WMT control reply in any order.
+Busy sections are retried after 100 ms, up to 20 attempts; ambiguous output
+failures, malformed replies and timeouts stop the download. After the sections,
+startup waits for activation, writes the endpoint reset option and enables the
+Bluetooth function before starting standard HCI discovery. The image stays
+owned until startup completes or the transport closes.
 
-The native backend now has an internal, capability-gated vendor control
-interface, but the planner is not yet connected to the startup sequence and
-does not provide MediaTek controller support. The bundled USBDriver does not
-report control-IN lengths; see `NATIVE-USB-BACKEND.md`. Firmware images are
-not distributed with this planner. Synthetic host checks run normally. To add
-checks using locally obtained, unmodified linux-firmware images, set
-`BTV_MTK_FIXTURE_DIR` to a directory containing these uncompressed files before
-running `sh test/btcore64/run.sh`:
+This path is gated by known USB Bluetooth identities (`0489:e0d8`, `0489:e0c8`,
+`0e8d:7902`, `0e8d:7961`, `13d3:3579`) and the extended USBDriver control-read
+capability. The identity gates are based on the [USB IDs database](https://usb-ids.gowdy.us/read/UD/0489)
+and [the MT7902 device report](https://lists.openwall.net/linux-kernel/2026/04/20/1060).
+The register values and revision must also match a supported image. The
+bundled USBDriver does not have the required capability, and neither the driver
+extension nor this startup path has been tested on physical RISC OS hardware.
+The current installer therefore does not provide MediaTek support.
 
-- `BT_RAM_CODE_MT7902_1_1_hdr.bin`
-- `BT_RAM_CODE_MT7922_1_1_hdr.bin`
-- `BT_RAM_CODE_MT7961_1_2_hdr.bin`
-- `BT_RAM_CODE_MT7961_1a_2_hdr.bin`
+Firmware images are not distributed with this project. For a future qualified
+build, the firmware loader looks in the installed or application Firmware
+folder using these RISC OS leaf names:
 
-The formats and WMT commands are referenced against the ISC-licensed
-[MediaTek btmtk.c](https://github.com/torvalds/linux/blob/master/drivers/bluetooth/btmtk.c).
-Hardware use and the eventual RISC OS control-IN interface remain unverified.
+| Leaf | Unmodified firmware image |
+| --- | --- |
+| `mtk_7902_1_1` | `BT_RAM_CODE_MT7902_1_1_hdr.bin` |
+| `mtk_7922_1_1` | `BT_RAM_CODE_MT7922_1_1_hdr.bin` |
+| `mtk_7961_1_2` | `BT_RAM_CODE_MT7961_1_2_hdr.bin` |
+| `mtk_7961_1a_2` | `BT_RAM_CODE_MT7961_1a_2_hdr.bin` |
+
+Host checks simulate complete startup and verify every emitted firmware byte.
+Set `BTV_MTK_FIXTURE_DIR` to a directory containing the four uncompressed,
+unmodified images above to run the full-image simulations with
+`sh test/btcore64/run.sh`. The formats and WMT commands are referenced against
+ISC-licensed [MediaTek btmtk.c](https://github.com/torvalds/linux/blob/master/drivers/bluetooth/btmtk.c).
+See `NATIVE-USB-BACKEND.md` for the separate driver qualification requirement.
 
 ## Returned information
 

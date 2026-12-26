@@ -11,7 +11,7 @@ def part(start, end):
     return src[src.index(start):src.index(end, src.index(start))]
 code = (part('static int bulk_output_kind(', 'static int service_connected(') +
         part('static btv_native_usb_ticket *find_ticket(', 'static int find_alternate(') +
-        part('int btv_native_usb_control(', 'static int poll_input(') +
+        part('int btv_native_usb_control_supported(', 'static int poll_input(') +
         part('int btv_native_usb_poll(', 'int btv_native_usb_cancel('))
 bridge = host[host.index('int btv_host_bridge_usb_control('):host.index('int btv_host_bridge_poll(')]
 pre = r'''
@@ -66,6 +66,7 @@ int main(void) {
     for(n=0;n<7;++n) {caps=n; ticket=1;
         assert(btv_host_bridge_usb_control(0x63c0,0x40000,NULL,4,&ticket)==BTV_HOST_BRIDGE_UNSUPPORTED && ticket==0 && !scheduled);}
     caps=7;
+    assert(btv_native_usb_control_supported(&native_backend));
     assert(btv_host_bridge_usb_control(0x6300,0x40000,NULL,4,&ticket)==BTV_HOST_BRIDGE_INVALID);
     assert(btv_host_bridge_usb_control(0x63c0,0x30000,NULL,4,&ticket)==BTV_HOST_BRIDGE_INVALID);
     assert(btv_host_bridge_usb_control(0x63c0,0x40000,output,4,&ticket)==BTV_HOST_BRIDGE_INVALID);

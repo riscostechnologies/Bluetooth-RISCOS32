@@ -261,6 +261,10 @@ typedef struct btc_core
     btv_controller_info info;
     btv_intel_sfi intel_plan;
     btv_intel_transfer intel_transfer;
+    btv_mtk_startup mtk_startup;
+    const uint8_t *mtk_image_owned;
+    uint32_t mtk_control_ticket;
+    uint8_t mtk_active;
     uint8_t intel_active, intel_image_owned, intel_output_kind;
     const uint8_t *intel_config_owned;
     const uint8_t *bcm_image_owned;
@@ -380,6 +384,8 @@ extern int (*btc_vendor_requires_rom)(uint8_t hci_version,
 extern int (*btc_intel_usb_probe)(void);
 /* True only for the exact BCM20703 USB identities with the supplied image. */
 extern int (*btc_bcm_usb_probe)(void);
+/* Nonzero only for a verified MediaTek USB identity and control provider. */
+extern int (*btc_mtk_usb_probe)(void);
 /* Both hooks are required to enable Intel firmware download. The returned
  * image remains owned by the provider until release. */
 extern const uint8_t *(*btc_intel_firmware)(const char *leaf, uint32_t *bytes);

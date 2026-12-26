@@ -172,9 +172,10 @@ Pi 4, Titanium or emulator.
 
 The `port/usbdriver-colin` files are an experimental extension to the source
 matching the bundled USBDriver 1.35. They are not built into the installer.
-The Bluetooth module has an internal capability-gated vendor control interface,
-but normal startup does not call it and the bundled provider lacks the required
-capability. Existing chipset support remains unchanged.
+The Bluetooth module has a capability-gated vendor control interface and an
+experimental MediaTek startup sequence. The bundled provider lacks the
+required capability, so the sequence does not run with the current installer.
+Existing chipset support remains unchanged.
 
 A future client must first check capability bits 0, 1 and 2. Bit 2 indicates
 that the provider owns the DMA buffer for asynchronous control input and
@@ -190,6 +191,6 @@ The host suite exercises the control functions and the native transport
 against a fake USB provider, including older capability sets, short reads,
 partial writes, release failures and delayed cancellation. The candidate has compiled
 using Norcroft and support objects from the matching original build, but it
-has not been validated on RISC OS hardware. MediaTek firmware planning remains
-experimental and is not connected to this interface. Do not substitute the
-candidate for the bundled USBDriver until it has been tested on target devices.
+has not been validated on RISC OS hardware. The connected MediaTek startup
+sequence is also untested on hardware. Do not substitute the candidate for the
+bundled USBDriver until it has been tested on target devices.

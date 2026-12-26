@@ -41,6 +41,43 @@ static unsigned int queue_head, queue_tail;
 #define TICKETS 262144
 static uint8_t ticket_kind[TICKETS];
 static uint32_t next_ticket;
+static int fake_mtk, fake_mtk_fault;
+static uint32_t fake_mtk_chip=0x7922u, fake_mtk_revision, fake_mtk_flavor;
+static unsigned mtk_empty_reads, mtk_reset_writes, mtk_commands;
+static uint8_t mtk_op, mtk_ticket_type[TICKETS], mtk_ticket_op[TICKETS];
+static const uint8_t *mtk_active_image;
+static uint32_t mtk_active_size, mtk_section, mtk_sent_bytes, mtk_total_bytes;
+static int mtk_bad_packet;
+static uint32_t mtk_get32(const uint8_t *p)
+{ return (uint32_t)p[0] | (uint32_t)p[1]<<8 | (uint32_t)p[2]<<16 | (uint32_t)p[3]<<24; }
+/* Check the emitted payload directly against the source image's map. */
+static void mtk_check_command(const uint8_t *data,uint32_t bytes)
+{
+    const uint8_t *map; uint32_t count,offset,length,n; uint8_t flag;
+    if (!mtk_active_image || bytes<8 || data[4]!=1) return;
+    if (mtk_active_size<96) {mtk_bad_packet=1;return;}
+    count=mtk_get32(mtk_active_image+44);
+    while (mtk_section<count) {
+        if (96u+64u*mtk_section+64u>mtk_active_size) {mtk_bad_packet=1;return;}
+        map=mtk_active_image+96u+64u*mtk_section;
+        if (mtk_get32(map+16)) break;
+        ++mtk_section;
+    }
+    if (mtk_section==count) {mtk_bad_packet=1;return;}
+    map=mtk_active_image+96u+64u*mtk_section;
+    offset=mtk_get32(map+4);length=mtk_get32(map+16);flag=data[7];
+    if (offset>mtk_active_size || length>mtk_active_size-offset) {mtk_bad_packet=1;return;}
+    if (flag==0) {
+        if (mtk_sent_bytes || bytes!=61 || data[8]!=0 || memcmp(data+9,map+12,52)) mtk_bad_packet=1;
+        return;
+    }
+    if (mtk_sent_bytes>=length) {mtk_bad_packet=1;return;}
+    n=length-mtk_sent_bytes;if(n>250)n=250;
+    if (bytes!=n+8 || flag!=(mtk_sent_bytes==0?1:(mtk_sent_bytes+n==length?3:2)) ||
+        memcmp(data+8,mtk_active_image+offset+mtk_sent_bytes,n)) mtk_bad_packet=1;
+    mtk_sent_bytes+=n;mtk_total_bytes+=n;
+    if (mtk_sent_bytes==length) {mtk_sent_bytes=0;++mtk_section;}
+}
 
 static void send_event(const uint8_t *event, unsigned int length)
 {
@@ -201,6 +238,9 @@ int btv_host_bridge_submit(unsigned int kind, const uint8_t *data,
 	*ticket = ++next_ticket;
 	ticket_kind[*ticket % TICKETS] = (uint8_t)kind;
 	if (kind == BTV_HOST_BRIDGE_COMMAND) {
+        if (fake_mtk && bytes >= 5 && data[0]==0x6f && data[1]==0xfc) {
+            mtk_op=data[4]; ++mtk_commands; mtk_check_command(data,bytes);
+        }
 		if ((fake_rtl_a || fake_rtl_8922) && bytes >= 4 && data[0]==0x20 && data[1]==0xfc) {
 			size_t part=bytes-4;
 			if (!rtl_expected || rtl_position>rtl_expected_size || part>rtl_expected_size-rtl_position ||
@@ -241,12 +281,46 @@ int btv_host_bridge_submit(unsigned int kind, const uint8_t *data,
 	return BTV_HOST_BRIDGE_OK;
 }
 
+int btv_host_bridge_usb_control(uint32_t r3, uint32_t r4, const uint8_t *data,
+                                uint32_t bytes, uint32_t *ticket)
+{
+    unsigned slot;
+    if (!fake_mtk) return BTV_HOST_BRIDGE_UNSUPPORTED;
+    *ticket=++next_ticket; slot=*ticket % TICKETS;
+    ticket_kind[slot]=(r3 & 0x80) ? BTV_HOST_BRIDGE_CONTROL_IN : BTV_HOST_BRIDGE_CONTROL_OUT;
+    mtk_ticket_op[slot]=mtk_op;
+    if (r3==0x700163c0u && r4==0x00040200u && bytes==4) mtk_ticket_type[slot]=1;
+    else if (r3==0x800263c0u && r4==0x00041004u && bytes==4) mtk_ticket_type[slot]=2;
+    else if (r3==0x700163c0u && r4==0x00040020u && bytes==4) mtk_ticket_type[slot]=3;
+    else if (r3==0x003001c0u && r4==0x00400000u && bytes==64) mtk_ticket_type[slot]=4;
+    else if (r3==0x7401025eu && r4==0x00041890u && bytes==4 && data &&
+             data[0]==1 && data[1]==0 && data[2]==1 && data[3]==0) {
+        mtk_ticket_type[slot]=5; ++mtk_reset_writes;
+    } else return BTV_HOST_BRIDGE_INVALID;
+    return BTV_HOST_BRIDGE_OK;
+}
+
 int btv_host_bridge_poll(uint32_t ticket, btv_host_bridge_completion *c)
 {
 	unsigned int kind = ticket_kind[ticket % TICKETS];
 
 	memset(c, 0, offsetof(btv_host_bridge_completion, data));
 	c->kind = kind;
+    if (fake_mtk && (kind==BTV_HOST_BRIDGE_CONTROL_IN || kind==BTV_HOST_BRIDGE_CONTROL_OUT)) {
+        unsigned type=mtk_ticket_type[ticket % TICKETS];
+        if (type==1 || type==2 || type==3) {
+            uint32_t value=type==1 ? fake_mtk_chip : type==2 ? fake_mtk_revision : fake_mtk_flavor;
+            c->data[0]=(uint8_t)value; c->data[1]=(uint8_t)(value>>8);
+            c->data[2]=(uint8_t)(value>>16); c->data[3]=(uint8_t)(value>>24);
+            c->bytes=(fake_mtk_fault==1 && type==1)?3:4;
+        } else if (type==4) {
+            if (fake_mtk_fault==3 || !mtk_empty_reads) {++mtk_empty_reads;c->bytes=0;}
+            else { uint8_t ev[]={0xe4,5,2,0,1,0,0}; ev[3]=mtk_ticket_op[ticket % TICKETS];
+                if(fake_mtk_fault==2) ev[2]=9;
+                memcpy(c->data,ev,sizeof ev); c->bytes=sizeof ev; }
+        } else if (type==5) c->bytes=(fake_mtk_fault==4)?3:4;
+        return BTV_HOST_BRIDGE_OK;
+    }
 	if (kind == BTV_HOST_BRIDGE_COMMAND) {
 		if (ticket_failed[ticket % TICKETS]) c->error = 1;
 		return BTV_HOST_BRIDGE_OK;
@@ -1971,6 +2045,111 @@ static void broadcom_startup(void)
     bcm_expected=NULL;
 }
 
+static uint8_t mtk_test_image[164];
+static int mtk_loads, mtk_releases, mtk_missing, mtk_use_real;
+static uint8_t *mtk_real_image;
+static const char *mtk_expected_leaf="mtk_7922_1_1", *mtk_fixture_name="BT_RAM_CODE_MT7922_1_1_hdr.bin";
+static const uint8_t *mtk_load(const char *leaf, uint32_t *bytes)
+{
+    ++mtk_loads;
+    if (mtk_missing || strcmp(leaf,mtk_expected_leaf)) return NULL;
+    if (mtk_use_real) {
+        const char *dir=getenv("BTV_MTK_FIXTURE_DIR"); char path[512]; FILE *f; long n;
+        if (!dir || snprintf(path,sizeof path,"%s/%s",dir,mtk_fixture_name) >= (int)sizeof path) return NULL;
+        f=fopen(path,"rb"); if (!f) return NULL;
+        if (fseek(f,0,SEEK_END) || (n=ftell(f))<=0 || fseek(f,0,SEEK_SET)) {fclose(f);return NULL;}
+        mtk_real_image=malloc((size_t)n);
+        if (!mtk_real_image || fread(mtk_real_image,1,(size_t)n,f)!=(size_t)n) {
+            free(mtk_real_image);mtk_real_image=NULL;fclose(f);return NULL;
+        }
+        fclose(f);*bytes=(uint32_t)n; mtk_active_image=mtk_real_image; mtk_active_size=*bytes;
+        mtk_section=mtk_sent_bytes=mtk_total_bytes=0;mtk_bad_packet=0;return mtk_real_image;
+    }
+    *bytes=sizeof mtk_test_image; mtk_active_image=mtk_test_image; mtk_active_size=*bytes;
+    mtk_section=mtk_sent_bytes=mtk_total_bytes=0;mtk_bad_packet=0;return mtk_test_image;
+}
+static void mtk_free(const uint8_t *image)
+{ mtk_active_image=NULL;
+  if(image==mtk_test_image) ++mtk_releases;
+  else if(image==mtk_real_image && image!=NULL) {free(mtk_real_image);mtk_real_image=NULL;++mtk_releases;} }
+static int mtk_selected(void) { return 1; }
+static void mediatek_core_startup(void)
+{
+    unsigned i;
+    memset(mtk_test_image,0,sizeof mtk_test_image);
+    mtk_test_image[44]=1; mtk_test_image[100]=160;
+    mtk_test_image[104]=4; mtk_test_image[112]=4;
+    memcpy(mtk_test_image+160,"TEST",4);
+    fake_mtk=1; full_controller=1; fake_mtk_fault=mtk_missing=0;
+    fake_mtk_chip=0x7922; fake_mtk_revision=fake_mtk_flavor=0;
+    mtk_expected_leaf="mtk_7922_1_1";
+    mtk_loads=mtk_releases=mtk_empty_reads=mtk_reset_writes=mtk_commands=0;
+    btc_mtk_usb_probe=mtk_selected; btc_intel_firmware=mtk_load; btc_intel_firmware_release=mtk_free;
+    queue_head=queue_tail=sent_count=0;
+    CHECK("MT7922 core startup begins",btc_start(&core,(struct btc_profiles *)profiles_storage,&completion,clock_ms));
+    for(i=0;i<400 && core.state!=BTC_READY && core.state!=BTC_FAILED;++i) pump(1);
+    CHECK("MT7922 firmware reaches normal ready state",core.state==BTC_READY && mtk_commands==3 && mtk_reset_writes==1 && mtk_empty_reads==1 && !mtk_bad_packet && mtk_total_bytes==4);
+    CHECK("MT7922 image released once",mtk_loads==1 && mtk_releases==1 && core.mtk_image_owned==NULL);
+    CHECK("firmware commands precede normal HCI reset",sent_count>3 && opcode_of(0)==0xfc6f && opcode_of(1)==0xfc6f && opcode_of(2)==0xfc6f && opcode_of(3)==0x0c03);
+    btc_stop(&core); for(i=0;i<20 && core.state!=BTC_OFF;++i) pump(1);
+    mtk_missing=1; queue_head=queue_tail=sent_count=0; mtk_commands=0;
+    CHECK("MT7922 missing image starts discovery",btc_start(&core,(struct btc_profiles *)profiles_storage,&completion,clock_ms));
+    for(i=0;i<100 && core.state!=BTC_FAILED;++i) pump(1);
+    CHECK("missing MediaTek firmware fails before writes",core.state==BTC_FAILED && core.error==(0x0400u|BTV_BOOT_FIRMWARE_ERROR) && !mtk_commands);
+    for(i=0;i<20 && core.state!=BTC_OFF;++i) pump(1);
+    mtk_missing=0; fake_mtk_fault=1; queue_head=queue_tail=sent_count=0;
+    CHECK("MT7922 short-read test starts",btc_start(&core,(struct btc_profiles *)profiles_storage,&completion,clock_ms));
+    for(i=0;i<30 && core.state!=BTC_FAILED;++i) pump(1);
+    CHECK("short identity read fails without firmware",core.state==BTC_FAILED && !core.mtk_image_owned && mtk_loads==2);
+    for(i=0;i<20 && core.state!=BTC_OFF;++i) pump(1);
+    fake_mtk_fault=2; queue_head=queue_tail=sent_count=0; mtk_commands=0;
+    CHECK("MT7922 malformed WMT test starts",btc_start(&core,(struct btc_profiles *)profiles_storage,&completion,clock_ms));
+    for(i=0;i<100 && core.state!=BTC_FAILED;++i) pump(1);
+    CHECK("malformed WMT stops download",core.state==BTC_FAILED && mtk_commands==1 && core.mtk_image_owned!=NULL);
+    for(i=0;i<20 && core.state!=BTC_OFF;++i) pump(1);
+    CHECK("failed startup releases firmware",core.state==BTC_OFF && core.mtk_image_owned==NULL && mtk_releases==2);
+    fake_mtk_fault=0; queue_head=queue_tail=sent_count=0; mtk_commands=0;
+    CHECK("MT7922 can stop during firmware setup",btc_start(&core,(struct btc_profiles *)profiles_storage,&completion,clock_ms));
+    for(i=0;i<100 && !(core.mtk_image_owned && core.command_ticket);++i) pump(1);
+    CHECK("firmware image is held during a submitted command",core.mtk_image_owned!=NULL && core.command_ticket!=0);
+    btc_stop(&core); for(i=0;i<20 && core.state!=BTC_OFF;++i) pump(1);
+    CHECK("stopping MediaTek startup releases its image",core.state==BTC_OFF && core.mtk_image_owned==NULL && mtk_releases==3);
+    fake_mtk_fault=3; mtk_empty_reads=0; queue_head=queue_tail=sent_count=0; mtk_commands=0;
+    CHECK("MT7922 timeout test starts",btc_start(&core,(struct btc_profiles *)profiles_storage,&completion,clock_ms));
+    for(i=0;i<800 && core.state!=BTC_FAILED;++i) pump(1);
+    CHECK("empty WMT replies time out without more commands",core.state==BTC_FAILED && mtk_commands==1 && mtk_empty_reads>1);
+    for(i=0;i<20 && core.state!=BTC_OFF;++i) pump(1);
+    CHECK("timed-out startup releases firmware",core.state==BTC_OFF && mtk_releases==4);
+    fake_mtk_fault=4; mtk_empty_reads=0; queue_head=queue_tail=sent_count=0; mtk_commands=0;
+    CHECK("MT7922 short endpoint write test starts",btc_start(&core,(struct btc_profiles *)profiles_storage,&completion,clock_ms));
+    for(i=0;i<100 && core.state!=BTC_FAILED;++i) pump(1);
+    CHECK("short endpoint write stops before enable",core.state==BTC_FAILED && mtk_commands==2);
+    for(i=0;i<20 && core.state!=BTC_OFF;++i) pump(1);
+    CHECK("short endpoint write releases firmware",core.state==BTC_OFF && mtk_releases==5);
+    fake_mtk_fault=0;
+    if (getenv("BTV_MTK_FIXTURE_DIR") != NULL) {
+        static const struct { uint32_t chip,revision,flavor; const char *leaf,*file; } fixtures[]={
+            {0x7902,0,0,"mtk_7902_1_1","BT_RAM_CODE_MT7902_1_1_hdr.bin"},
+            {0x7922,0,0,"mtk_7922_1_1","BT_RAM_CODE_MT7922_1_1_hdr.bin"},
+            {0x7961,1,0,"mtk_7961_1_2","BT_RAM_CODE_MT7961_1_2_hdr.bin"},
+            {0x7961,1,0x80,"mtk_7961_1a_2","BT_RAM_CODE_MT7961_1a_2_hdr.bin"}
+        };
+        unsigned j; mtk_use_real=1;
+        for(j=0;j<sizeof fixtures/sizeof fixtures[0];++j) {
+            fake_mtk_chip=fixtures[j].chip; fake_mtk_revision=fixtures[j].revision; fake_mtk_flavor=fixtures[j].flavor;
+            mtk_expected_leaf=fixtures[j].leaf; mtk_fixture_name=fixtures[j].file;
+            queue_head=queue_tail=sent_count=0; mtk_commands=0; mtk_empty_reads=0;
+            CHECK("real MediaTek fixture starts in core",btc_start(&core,(struct btc_profiles *)profiles_storage,&completion,clock_ms));
+            for(i=0;i<15000 && core.state!=BTC_READY && core.state!=BTC_FAILED;++i) pump(1);
+            CHECK("real MediaTek image drives complete startup",core.state==BTC_READY && mtk_commands>1000 && mtk_real_image==NULL && !mtk_bad_packet && mtk_total_bytes>400000);
+            btc_stop(&core);for(i=0;i<20 && core.state!=BTC_OFF;++i) pump(1);
+        }
+        mtk_use_real=0;
+    } else puts("MediaTek core real images: skipped (no fixture directory)");
+    fake_mtk=full_controller=fake_mtk_fault=0;
+    btc_mtk_usb_probe=NULL; btc_intel_firmware=NULL; btc_intel_firmware_release=NULL;
+}
+
 /* The desktop must not wait for the controller: btc_start returns at once,
  * the core stays Starting (and sends nothing) while the transport brings
  * the controller up in the background, then the HCI bring-up follows. */
@@ -2165,6 +2344,7 @@ int main(void)
 	adapter_identification();
 	new_realtek_startup();
 	broadcom_startup();
+	mediatek_core_startup();
 	background_start();
 	collisions();
 	discoverable();

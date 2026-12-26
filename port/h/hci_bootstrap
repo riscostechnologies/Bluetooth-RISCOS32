@@ -75,9 +75,13 @@ int btv_hci_bootstrap_bcm_probe(btv_hci_bootstrap *boot);
 int btv_hci_bootstrap_bcm_image(btv_hci_bootstrap *boot, const uint8_t *image,
                                 size_t bytes);
 
+/* Match specific USB Bluetooth identities; register reads still verify chip
+ * and firmware revision before any download. */
+int btv_mtk_usb(uint16_t vendor, uint16_t product);
+
 /* MediaTek MT7902/MT7922/MT7961 USB firmware planning. The caller owns
- * the image for the entire plan. This is not attached to a live transport:
- * WMT control-IN replies MUST come with their actual USB transfer length. */
+ * the image for the entire plan. WMT control-IN replies MUST come with
+ * their actual USB transfer length. */
 enum btv_mtk_phase {
     BTV_MTK_QUERY, BTV_MTK_DATA, BTV_MTK_DELAY, BTV_MTK_DONE, BTV_MTK_FAILED
 };
@@ -112,6 +116,44 @@ int btv_mtk_plan_hci_event(btv_mtk_plan *plan, const uint8_t *event, size_t byte
 int btv_mtk_plan_wmt_event(btv_mtk_plan *plan, const uint8_t *event, size_t actual_bytes, uint32_t now);
 void btv_mtk_plan_tick(btv_mtk_plan *plan, uint32_t now);
 void btv_mtk_plan_abort(btv_mtk_plan *plan);
+
+/* Complete startup sequence; the image remains caller-owned through PATCH. */
+enum btv_mtk_start_phase {
+    BTV_MTK_ID_CHIP, BTV_MTK_ID_REVISION, BTV_MTK_ID_FLAVOR,
+    BTV_MTK_NEED_IMAGE, BTV_MTK_PATCHING, BTV_MTK_ACTIVATING,
+    BTV_MTK_ENDPOINT_RESET, BTV_MTK_ENABLING, BTV_MTK_START_DONE,
+    BTV_MTK_START_FAILED
+};
+enum btv_mtk_action_kind {
+    BTV_MTK_ACTION_NONE, BTV_MTK_ACTION_CONTROL_IN,
+    BTV_MTK_ACTION_CONTROL_OUT, BTV_MTK_ACTION_COMMAND, BTV_MTK_ACTION_IMAGE
+};
+typedef struct btv_mtk_action {
+    uint32_t request_word, length_word, bytes;
+    uint8_t kind;
+    uint8_t data[260];
+} btv_mtk_action;
+typedef struct btv_mtk_startup {
+    btv_mtk_plan plan;
+    uint32_t chip, revision, flavor, changed, ctrl_started, command_started;
+    uint32_t next_read;
+    uint8_t phase, ctrl_pending, command_pending, enable_sent;
+    uint8_t enable_usb, enable_hci, enable_wmt, delay_read;
+} btv_mtk_startup;
+void btv_mtk_startup_begin(btv_mtk_startup *startup, uint32_t now);
+/* 1 supplies an action, 0 means wait/done, -1 means failed. The action is
+ * only reserved after the owner successfully submits it and calls sent. */
+int btv_mtk_startup_next(btv_mtk_startup *startup, uint32_t now, btv_mtk_action *action);
+int btv_mtk_startup_sent(btv_mtk_startup *startup, uint8_t kind, uint32_t now);
+const char *btv_mtk_startup_firmware(const btv_mtk_startup *startup);
+int btv_mtk_startup_image(btv_mtk_startup *startup, const uint8_t *image,
+                          size_t bytes, uint32_t now);
+int btv_mtk_startup_control_done(btv_mtk_startup *startup, int ok,
+                                 const uint8_t *data, size_t bytes, uint32_t now);
+int btv_mtk_startup_command_done(btv_mtk_startup *startup, int ok, uint32_t now);
+int btv_mtk_startup_hci_event(btv_mtk_startup *startup, const uint8_t *event,
+                              size_t bytes, uint32_t now);
+void btv_mtk_startup_abort(btv_mtk_startup *startup);
 
 /* Match only USB identities whose Intel version query is known. */
 int btv_hci_intel_usb(uint16_t vendor, uint16_t product);

@@ -2265,6 +2265,7 @@ int (*btc_vendor_needs_security)(uint8_t, uint16_t, uint16_t);
 int (*btc_vendor_requires_rom)(uint8_t, uint16_t, uint16_t);
 int (*btc_intel_usb_probe)(void);
 int (*btc_bcm_usb_probe)(void);
+int (*btc_mtk_usb_probe)(void);
 const uint8_t *(*btc_intel_firmware)(const char *, uint32_t *);
 void (*btc_intel_firmware_release)(const uint8_t *);
 void (*btc_vendor_release)(void);
@@ -2324,12 +2325,77 @@ static void intel_pump(btc_core *core)
     }
 }
 
+static void mtk_release(btc_core *core)
+{
+    if (core->mtk_image_owned != NULL && btc_intel_firmware_release != NULL)
+        btc_intel_firmware_release(core->mtk_image_owned);
+    core->mtk_image_owned = NULL;
+    core->mtk_startup.plan.image = NULL;
+}
+
+static void mtk_pump(btc_core *core)
+{
+    btv_mtk_action action;
+    uint32_t ticket = 0, ignored = 0, bytes = 0;
+    int result;
+    result = btv_mtk_startup_next(&core->mtk_startup, core->now, &action);
+    if (result < 0) { fail(core, 0x0400u | BTV_BOOT_FIRMWARE_ERROR); return; }
+    if (core->mtk_startup.phase == BTV_MTK_START_DONE)
+    {
+        mtk_release(core);
+        core->mtk_active = 0;
+        btv_hci_bootstrap_start(&core->boot, core->now, 0);
+        btv_hci_bootstrap_skip_extended(&core->boot);
+        core->boot_rebase = 1;
+        btc_note("MediaTek startup complete", 0);
+        return;
+    }
+    if (result == 0) return;
+    if (action.kind == BTV_MTK_ACTION_IMAGE)
+    {
+        const char *leaf = btv_mtk_startup_firmware(&core->mtk_startup);
+        const uint8_t *image = leaf != NULL && btc_intel_firmware != NULL &&
+                               btc_intel_firmware_release != NULL ?
+                               btc_intel_firmware(leaf, &bytes) : NULL;
+        if (image == NULL || btv_mtk_startup_image(&core->mtk_startup, image,
+                                                   bytes, core->now) != 1)
+        {
+            if (image != NULL) btc_intel_firmware_release(image);
+            btc_note("MediaTek firmware missing or invalid", 0);
+            fail(core, 0x0400u | BTV_BOOT_FIRMWARE_ERROR);
+            return;
+        }
+        core->mtk_image_owned = image;
+        btc_note("MediaTek firmware bytes", bytes);
+        return;
+    }
+    if (action.kind == BTV_MTK_ACTION_COMMAND)
+    {
+        result = btv_host_bridge_submit(BTV_HOST_BRIDGE_COMMAND, action.data,
+                                        action.bytes, 0, &ticket, &ignored);
+        if (result == BTV_HOST_BRIDGE_BUSY) return;
+        if (result == BTV_HOST_BRIDGE_OK) core->command_ticket = ticket;
+    }
+    else
+    {
+        result = btv_host_bridge_usb_control(action.request_word, action.length_word,
+                    action.kind == BTV_MTK_ACTION_CONTROL_OUT ? action.data : NULL,
+                    action.bytes, &ticket);
+        if (result == BTV_HOST_BRIDGE_BUSY) return;
+        if (result == BTV_HOST_BRIDGE_OK) core->mtk_control_ticket = ticket;
+    }
+    if (result != BTV_HOST_BRIDGE_OK || ticket == 0 ||
+        !btv_mtk_startup_sent(&core->mtk_startup, action.kind, core->now))
+        fail(core, 0x0400u | BTV_BOOT_TRANSPORT_ERROR);
+}
+
 static void boot_pump(btc_core *core)
 {
     uint8_t command[260];
     size_t bytes;
     uint32_t ignored;
     int result;
+    if (core->mtk_active) { mtk_pump(core); return; }
     btv_hci_bootstrap_tick(&core->boot, core->now);
     if (core->boot.stage == BTV_BOOT_FAILED)
     {
@@ -2511,7 +2577,13 @@ static void transport_up(btc_core *core)
     btv_hci_bootstrap_skip_extended(&core->boot);
     /* With a patch provider (the module), ask whose chip it is first, so a
      * Realtek one can be sent its patch before Reset. */
-    if (btc_bcm_usb_probe != 0 && btc_bcm_usb_probe())
+    if (btc_mtk_usb_probe != 0 && btc_mtk_usb_probe() &&
+        btc_intel_firmware != NULL && btc_intel_firmware_release != NULL)
+    {
+        btv_mtk_startup_begin(&core->mtk_startup, core->now);
+        core->mtk_active = 1;
+    }
+    else if (btc_bcm_usb_probe != 0 && btc_bcm_usb_probe())
         (void)btv_hci_bootstrap_bcm_probe(&core->boot);
     else if (btc_intel_usb_probe != 0 && btc_intel_usb_probe())
     {
@@ -2580,7 +2652,13 @@ static void poll_transport(btc_core *core)
         if (result != BTV_HOST_BRIDGE_PENDING)
         {
             core->command_ticket = 0;
-            if (core->intel_output_kind != 0)
+            if (core->mtk_active && core->state == BTC_BOOTING)
+            {
+                int ok = result == BTV_HOST_BRIDGE_OK && c->error == 0;
+                if (btv_mtk_startup_command_done(&core->mtk_startup, ok, core->now) != 1)
+                { fail(core, 0x0400u | BTV_BOOT_TRANSPORT_ERROR); return; }
+            }
+            else if (core->intel_output_kind != 0)
             {
                 uint8_t kind = core->intel_output_kind;
                 core->intel_output_kind = 0;
@@ -2617,6 +2695,18 @@ static void poll_transport(btc_core *core)
                     return;
                 }
             }
+        }
+    }
+    if (core->state == BTC_BOOTING && core->mtk_active && core->mtk_control_ticket != 0)
+    {
+        result = btv_host_bridge_poll(core->mtk_control_ticket, c);
+        if (result != BTV_HOST_BRIDGE_PENDING)
+        {
+            int ok = result == BTV_HOST_BRIDGE_OK && c->error == 0;
+            core->mtk_control_ticket = 0;
+            if (btv_mtk_startup_control_done(&core->mtk_startup, ok,
+                                             c->data, c->bytes, core->now) != 1)
+            { fail(core, 0x0400u | BTV_BOOT_TRANSPORT_ERROR); return; }
         }
     }
     if (core->state == BTC_BOOTING && core->intel_active)
@@ -2673,6 +2763,14 @@ static void poll_transport(btc_core *core)
             }
             if (core->state == BTC_BOOTING)
             {
+                if (core->mtk_active)
+                {
+                    if (btv_mtk_startup_hci_event(&core->mtk_startup, c->data,
+                                                  c->bytes, core->now) < 0)
+                        fail(core, 0x0400u | BTV_BOOT_BAD_EVENT);
+                    if (core->state == BTC_FAILED) return;
+                    continue;
+                }
                 if (core->intel_active && core->boot.vendor == BTV_VENDOR_INTEL_TRANSFER)
                 {
                     if (btv_intel_transfer_interrupt(&core->intel_transfer, c->data,
@@ -2898,6 +2996,9 @@ static void stop_pump(btc_core *core)
     result = btv_host_bridge_close(&ignored);
     if (result == BTV_HOST_BRIDGE_PENDING) return;
     intel_release(core);
+    mtk_release(core);
+    core->mtk_active = 0;
+    core->mtk_control_ticket = 0;
     if (btc_vendor_release != NULL) btc_vendor_release();
     core->intel_active = core->intel_output_kind = 0;
     memset(core->event_ticket, 0, sizeof(core->event_ticket));

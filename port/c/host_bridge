@@ -241,6 +241,12 @@ int btv_host_bridge_submit(unsigned int kind, const uint8_t *data,
     return result;
 }
 
+int btv_host_bridge_usb_control_supported(void)
+{
+    return selected_backend == BRIDGE_NATIVE &&
+           btv_native_usb_control_supported(&native_backend);
+}
+
 int btv_host_bridge_usb_control(uint32_t request_word, uint32_t length_word,
                                 const uint8_t *data, uint32_t bytes,
                                 uint32_t *ticket)

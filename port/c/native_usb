@@ -860,6 +860,12 @@ int btv_native_usb_submit(btv_native_usb *transport, unsigned int kind,
     return BTV_HOST_BRIDGE_OK;
 }
 
+int btv_native_usb_control_supported(btv_native_usb *transport)
+{
+    return transport != NULL && transport->opened && !transport->removed &&
+           supports_control_length(transport->device.name);
+}
+
 int btv_native_usb_control(btv_native_usb *transport, uint32_t request_word,
                            uint32_t length_word, const uint8_t *data,
                            uint32_t bytes, uint32_t *ticket_id)
@@ -878,7 +884,7 @@ int btv_native_usb_control(btv_native_usb *transport, uint32_t request_word,
         return BTV_HOST_BRIDGE_INVALID;
     /* This capability also promises that a late cancellation never writes
      * into a client buffer after USBDriver has detached the device. */
-    if (!supports_control_length(transport->device.name))
+    if (!btv_native_usb_control_supported(transport))
         return BTV_HOST_BRIDGE_UNSUPPORTED;
     ticket = new_ticket(transport, kind, bytes, 0, &id);
     if (ticket == NULL) return BTV_HOST_BRIDGE_BUSY;
