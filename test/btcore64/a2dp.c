@@ -280,6 +280,8 @@ static uint16_t next_cid = 0x0100;
 static unsigned int state_discover, state_caps, state_config, state_open,
 	state_start, media_packets, sbc_frames, bad_packets, media_cid_n;
 static uint8_t configured[4];
+static uint8_t sink_caps[4] = { 0x3f, 0xff, 2, 53 };
+static uint16_t sink_media_mtu;
 static int stream_media_cid = -1;
 static uint8_t sink_ident = 0x40;
 static uint16_t peer_core_cid;
@@ -311,7 +313,7 @@ static void avdtp(uint8_t cid_local, uint8_t label, uint8_t id, const uint8_t *p
 		state_caps++;
 		r[len++] = 0x01; r[len++] = 0x00;
 		r[len++] = 0x07; r[len++] = 0x06; r[len++] = 0x00; r[len++] = 0x00;
-		r[len++] = 0x3f; r[len++] = 0xff; r[len++] = 2; r[len++] = 53;
+		memcpy(r + len, sink_caps, sizeof sink_caps); len += sizeof sink_caps;
 		break;
 	case 0x03:
 		state_config++;
@@ -474,6 +476,7 @@ static void sink_receive(const uint8_t *acl, unsigned int n)
 				uint16_t psm = (uint16_t)(d[0] | d[1] << 8);
 				uint16_t scid = (uint16_t)(d[2] | d[3] << 8);
 				struct chan *c = &chans[nchans++];
+				int media = psm == 0x0019 && chan_by_psm(0x0019) >= 0;
 				c->psm = psm;
 				c->local = next_cid++; c->remote = scid;
 				r[0] = (uint8_t)c->local; r[1] = (uint8_t)(c->local >> 8);
@@ -483,7 +486,11 @@ static void sink_receive(const uint8_t *acl, unsigned int n)
 				/* Our Configuration Request. */
 				r[0] = (uint8_t)scid; r[1] = (uint8_t)(scid >> 8);
 				r[2] = r[3] = 0;
-				sig(0x04, sink_ident++, r, 4);
+				if (media && sink_media_mtu) {
+					r[4] = 1; r[5] = 2;
+					r[6] = (uint8_t)sink_media_mtu; r[7] = (uint8_t)(sink_media_mtu >> 8);
+					sig(0x04, sink_ident++, r, 8);
+				} else sig(0x04, sink_ident++, r, 4);
 			} else if (code == 0x03) {   /* Connection Response to ours */
 				peer_core_cid = (uint16_t)(d[0] | d[1] << 8);
 				peer_answered++;
@@ -860,6 +867,57 @@ static void hid_reset(uint16_t flags)
 	core.acl_max = core.acl_free = 8;
 	btp_init(&core);
 	btc_key_store(&core, PEER, 0)->flags = flags;
+}
+
+static void speaker_ranges(void)
+{
+	unsigned int i;
+	btp_a2dp *a;
+
+	printf("speaker SBC capability ranges\n");
+	hid_reset(BTC_DEV_AUDIO_SINK);
+	sink_caps[2] = 40; sink_caps[3] = 53;
+	state_config = 0;
+	CHECK("speaker connection starts", btc_connect(&core, PEER, 0, 0, BTC_PROFILE_A2DP));
+	for (i = 0; i < 500 && core.profiles->a2dp.state != BTP_A2DP_STREAMING; i++) pump(1);
+	a = &core.profiles->a2dp;
+	CHECK("high-minimum speaker reaches streaming", a->state == BTP_A2DP_STREAMING);
+	CHECK("configured range respects speaker minimum", configured[2] == 40 && configured[3] >= 40 && configured[3] <= 53);
+	CHECK("initial encoder respects negotiated minimum", a->bitpool_now >= 40);
+	hold_completions = 1;
+	pump(250);
+	CHECK("congestion adaptation respects negotiated minimum", a->bitpool_now >= 40);
+	release_completions();
+
+	hid_reset(BTC_DEV_AUDIO_SINK);
+	sink_caps[2] = 30; sink_caps[3] = 20;
+	state_config = 0;
+	CHECK("invalid-range speaker connection starts", btc_connect(&core, PEER, 0, 0, BTC_PROFILE_A2DP));
+	for (i = 0; i < 500 && core.profiles->a2dp.state != BTP_A2DP_FAILED && !disconnects; i++) pump(1);
+	CHECK("invalid range is never configured", state_config == 0);
+	sink_caps[2] = 2; sink_caps[3] = 53;
+
+	hid_reset(BTC_DEV_AUDIO_SINK);
+	sink_caps[1] = 0xf6;                  /* 8 subbands, SNR only */
+	CHECK("SNR-only speaker connection starts", btc_connect(&core, PEER, 0, 0, BTC_PROFILE_A2DP));
+	for (i = 0; i < 500 && core.profiles->a2dp.state != BTP_A2DP_STREAMING; i++) pump(1);
+	CHECK("SNR-only speaker streams", core.profiles->a2dp.state == BTP_A2DP_STREAMING && (configured[1] & 3) == 2);
+	sink_caps[1] = 0xff;
+
+	hid_reset(BTC_DEV_AUDIO_SINK);
+	sink_media_mtu = 80;
+	CHECK("small-MTU speaker connection starts", btc_connect(&core, PEER, 0, 0, BTC_PROFILE_A2DP));
+	for (i = 0; i < 500 && core.profiles->a2dp.state != BTP_A2DP_STREAMING && !disconnects; i++) pump(1);
+	a = &core.profiles->a2dp;
+	CHECK("small-MTU speaker streams with frames that fit", a->state == BTP_A2DP_STREAMING && a->frame_bytes <= 67);
+	CHECK("small-MTU encoder stays within negotiated bitpool", a->bitpool_now >= a->config[2] && a->bitpool_now <= a->config[3]);
+
+	hid_reset(BTC_DEV_AUDIO_SINK);
+	sink_media_mtu = 10;
+	CHECK("tiny-MTU speaker connection starts", btc_connect(&core, PEER, 0, 0, BTC_PROFILE_A2DP));
+	for (i = 0; i < 500 && core.profiles->a2dp.state != BTP_A2DP_FAILED && !disconnects; i++) pump(1);
+	CHECK("tiny media MTU fails safely", core.profiles->a2dp.state == BTP_A2DP_FAILED && core.profiles->a2dp.error == 21);
+	sink_media_mtu = 0;
 }
 
 /* An interrupt-channel input report from the device. */
@@ -1260,5 +1318,6 @@ int main(void)
 	hid_incoming();
 	hid_slow_pairing();
 	hid_odd();
+	speaker_ranges();
 	return check_summary("a2dp");
 }

@@ -1,7 +1,7 @@
 # Bluetooth for RISC OS (32-bit)
 
 A Bluetooth host stack for 32-bit RISC OS 5 that works through a USB
-Bluetooth adapter or supported built-in radios. Version 1.03.
+Bluetooth adapter or supported built-in radios. Version 1.04 (development).
 
 - **Audio:** plays the computer's sound through Bluetooth speakers and
   headphones (A2DP, SBC).
@@ -19,7 +19,7 @@ in `desktop/firmware` and is installed in `!Bluetooth.Firmware`.
 
 | Machine | Controller | Requirements |
 |---|---|---|
-| RISC OS 5 machine with USB | CSR8510, RTL8761B, or another standard HCI USB adapter | A working DeviceFS USB stack. RTL8761B firmware is included. |
+| RISC OS 5 machine with USB | CSR8510, RTL8761B, or another full-speed standard HCI USB adapter | A working DeviceFS USB stack with asynchronous control. RTL8761B firmware is included. Other chipsets may need a separate firmware loader. |
 | Pinebook Pro | Built-in BCM4345C5 on RK3399 UART0 | A legally obtained `BCM4345C5` HCD patch in `!Bluetooth.Firmware`. |
 | Pi 4, Pi 400, CM4 | Built-in BCM4345C0 on PL011 UART0 | A legally obtained `BCM4345C0` HCD patch in `!Bluetooth.Firmware`. It is not included in the source or installer, and this new transport still needs hardware smoke testing. |
 | Titanium | Passed-through USB adapter | USBDriver 1.35 or later; `!Bluetooth` detects an insufficient driver and offers the bundled update. |
@@ -27,6 +27,13 @@ in `desktop/firmware` and is installed in `!Bluetooth.Firmware`.
 On Titanium, accept `!Bluetooth`'s driver-update offer when it appears. It
 restarts USBDriver and XHCIDriver, so keyboards, mice and USB storage may be
 unavailable briefly.
+
+USB discovery accepts the standard Bluetooth class on either the device or
+its HCI interface. An adapter does not need a separate SCO voice interface
+for mice, keyboards or A2DP. Recognition of an adapter's USB layout does
+not guarantee that its chipset's firmware or all of its features are
+supported; high-speed adapters and other vendor-specific firmware loaders
+have not yet been added.
 
 The software has three parts:
 

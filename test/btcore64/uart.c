@@ -7,6 +7,7 @@
 #include <string.h>
 #include "check.h"
 #include "btuartcalc.h"
+#include "usb_service.h"
 
 static int feed(struct h4_rx *p, const uint8_t *d, size_t n)
 {
@@ -14,6 +15,79 @@ static int feed(struct h4_rx *p, const uint8_t *d, size_t n)
     int packets = 0;
     for (i = 0; i < n; ++i) packets += h4_rx_byte(p, d[i]);
     return packets;
+}
+
+/* Service_USB records for a conventional HCI interface, optionally with
+ * a zero-bandwidth voice alternate. No physical controller is needed. */
+static void usb_checks(void)
+{
+    static const uint8_t config[] = {
+        9, 2, 39, 0, 1, 1, 0, 0x80, 50,
+        9, 4, 0, 0, 3, 0xe0, 1, 1, 0,
+        7, 5, 0x81, 3, 16, 0, 1,
+        7, 5, 0x82, 2, 64, 0, 0,
+        7, 5, 0x02, 2, 64, 0, 0
+    };
+    static const uint8_t voice[] = {
+        9, 4, 1, 0, 2, 0xe0, 1, 1, 0,
+        7, 5, 0x83, 1, 0, 0, 1,
+        7, 5, 0x03, 1, 0, 0, 1
+    };
+    uint8_t record[160] = {0};
+    uint8_t *dev = record + 32, *cfg = dev + 18;
+    btv_usb_device result, unchanged;
+    btv_usb_endpoints ep;
+    size_t bytes = 32 + 18 + sizeof config;
+    record[0] = (uint8_t)bytes; record[2] = 32;
+    memcpy(record + 4, "USB123", 7);
+    record[24] = 1; record[25] = 2; record[28] = 2;
+    dev[0] = 18; dev[1] = 1; dev[4] = 0xe0; dev[5] = 1; dev[6] = 1;
+    dev[8] = 0x57; dev[9] = 0x23; dev[10] = 4; dev[11] = 6;
+    memcpy(cfg, config, sizeof config);
+    memset(&result, 0, sizeof result);
+    CHECK("HCI-only controller is accepted", btv_usb_service_decode(record, bytes, 0, &result) == BTV_USB_READY);
+    CHECK("HCI endpoints retained without SCO", result.endpoints.event_in == 0x81 &&
+          result.endpoints.acl_in == 0x82 && result.endpoints.acl_out == 2 &&
+          result.endpoints.sco_in == 0 && result.endpoints.sco_out == 0);
+    memset(&result, 0xa5, sizeof result); unchanged = result;
+    CHECK("missing active voice alternate remains unsupported", btv_usb_service_decode(record, bytes, 1, &result) == BTV_USB_UNSUPPORTED);
+    CHECK("failed selection leaves output untouched", memcmp(&result, &unchanged, sizeof result) == 0);
+    dev[4] = dev[5] = dev[6] = 0;
+    CHECK("interface-class Bluetooth controller accepted", btv_usb_service_decode(record, bytes, 0, &result) == BTV_USB_READY);
+    cfg[14] = 0xff;
+    CHECK("non-Bluetooth interface not mistaken for controller", btv_usb_service_decode(record, bytes, 0, &result) == BTV_USB_UNSUPPORTED);
+    cfg[14] = 0xe0;
+    dev[4] = 0xff;
+    CHECK("vendor-specific device class remains unsupported", btv_usb_service_decode(record, bytes, 0, &result) == BTV_USB_UNSUPPORTED);
+    dev[4] = 0xe0; dev[5] = dev[6] = 1;
+    memcpy(cfg + sizeof config, voice, sizeof voice);
+    bytes += sizeof voice; record[0] = (uint8_t)bytes;
+    cfg[2] = (uint8_t)(sizeof config + sizeof voice); cfg[4] = 2;
+    CHECK("existing dual-mode adapter still accepted", btv_usb_service_decode(record, bytes, 0, &result) == BTV_USB_READY);
+    CHECK("zero bandwidth SCO endpoints retained", result.endpoints.sco_in == 0x83 && result.endpoints.sco_out == 3);
+    cfg[sizeof config + 4] = 0;
+    cfg[2] = (uint8_t)(sizeof config + 9); record[0] = (uint8_t)(32 + 18 + sizeof config + 9);
+    CHECK("empty SCO alternate permits HCI", btv_usb_service_decode(record, record[0], 0, &result) == BTV_USB_READY);
+    memcpy(cfg + sizeof config, voice, sizeof voice);
+    memcpy(cfg + sizeof config + sizeof voice, voice, sizeof voice);
+    cfg[sizeof config + sizeof voice + 3] = 1;
+    cfg[sizeof config + sizeof voice + 9 + 4] = 9;
+    cfg[sizeof config + sizeof voice + 16 + 4] = 9;
+    bytes = 32 + 18 + sizeof config + 2 * sizeof voice;
+    record[0] = (uint8_t)bytes;
+    cfg[2] = (uint8_t)(sizeof config + 2 * sizeof voice); cfg[4] = 2;
+    CHECK("valid active voice alternate still accepted", btv_usb_service_decode(record, bytes, 1, &result) == BTV_USB_READY &&
+          result.endpoints.sco_in_packet == 9 && result.endpoints.sco_out_packet == 9);
+    cfg[sizeof config + sizeof voice + 16 + 2] = 0x84;
+    CHECK("two SCO input endpoints rejected", btv_usb_service_decode(record, bytes, 1, &result) == BTV_USB_INVALID);
+    cfg[sizeof config + 5] = 0xff;
+    CHECK("unrelated interface does not hide HCI", btv_usb_service_decode(record, bytes, 0, &result) == BTV_USB_READY &&
+          result.endpoints.sco_in == 0 && result.endpoints.sco_out == 0);
+    memcpy(cfg, config, sizeof config);
+    cfg[18 + 2] = 0x82;
+    memset(&ep, 0x5a, sizeof ep);
+    CHECK("duplicate HCI endpoint rejected", btv_usb_select(cfg, sizeof config, 0, &ep) == BTV_USB_INVALID);
+    CHECK("truncated descriptor rejected", btv_usb_select(config, sizeof config - 1, 0, &ep) == BTV_USB_INVALID);
 }
 
 int main(void)
@@ -85,5 +159,6 @@ int main(void)
     CHECK("end of the file", !hcd_next(hcd, sizeof hcd, &at, &op, &pp, &pl));
     at = 0;
     CHECK("a record running past the end", !hcd_next(hcd, 5, &at, &op, &pp, &pl));
-    return check_summary("uart");
+    usb_checks();
+    return check_summary("uart and usb");
 }

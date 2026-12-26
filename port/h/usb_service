@@ -21,7 +21,8 @@ typedef struct btv_usb_device
 
 /* Input starts at USBServiceCall, excluding the Answer list link word.
  * Copies all required data; the caller can then free the RMA service record.
- * Only full-speed standard Bluetooth devices are currently supported. */
+ * Only full-speed standard Bluetooth HCI layouts are currently supported;
+ * the Bluetooth class may be declared on the device or interface 0. */
 int btv_usb_service_decode(const uint8_t *record, size_t bytes,
                             uint8_t alternate, btv_usb_device *output);
 #endif

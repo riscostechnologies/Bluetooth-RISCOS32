@@ -13,7 +13,8 @@ mkzip=${MKZIP:-$HOME/Downloads/hd4-new/mkzip.py}
 version=$(sed -n 's/.*VERSION_TEXT "\([^"]*\)".*/\1/p' client/c/btbar | head -1)
 short=${version%% *}
 out=build/package
-rm -rf "$out"
+# Replace only the generated staging tree; retain earlier versioned zips.
+rm -rf "$out/Bluetooth"
 mkdir -p "$out/Bluetooth/Apps"
 cp -r 'desktop/installer/!Install' "$out/Bluetooth/"
 cp -r 'build/desktop/app/!Bluetooth' 'build/desktop/app/!BTSetup' "$out/Bluetooth/Apps/"

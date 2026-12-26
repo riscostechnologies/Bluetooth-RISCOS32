@@ -15,10 +15,10 @@
 
 #define Module_Title		"BluetoothVoice"
 #define Module_Help		"BluetoothVoice"
-#define Module_VersionString	"1.03"
-#define Module_VersionNumber	27
+#define Module_VersionString	"1.04"
+#define Module_VersionNumber	28
 #ifndef Module_Date
-#define Module_Date		"18 Nov 2026"
+#define Module_Date		"26 Dec 2026"
 #endif
 
 #ifdef __cplusplus

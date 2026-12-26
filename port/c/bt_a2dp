@@ -44,7 +44,7 @@
 /* Our source endpoint's SBC capabilities. */
 static const uint8_t local_caps[4] = {
     0x33,   /* 44.1 or 48 kHz; stereo or joint stereo */
-    0xf5,   /* 4-16 blocks; 8 subbands; loudness */
+    0xf7,   /* 4-16 blocks; 8 subbands; loudness or SNR */
     2, 53   /* bitpool */
 };
 
@@ -130,12 +130,12 @@ static int choose_config(btp_a2dp *a)
         allocation == 0)
         return 0;
     if (low < 2) low = 2;
+    if (high > local_caps[3]) high = local_caps[3];
+    if (low > high) return 0;
     /* A2DP's medium quality (bitpool 35, 237 kbit/s at 44.1 kHz) rather than
      * its high (53, 328): a third less to send over a link that was seen to
      * run short, for little to hear. */
-    if (high > 35) high = 35;
-    if (low > high) low = high;
-    if (high < low) return 0;
+    if (high > 35) high = low > 35 ? low : 35;
     a->config[0] = (uint8_t)(rate | mode);
     a->config[1] = (uint8_t)(blocks | subbands | allocation);
     a->config[2] = low;
@@ -162,7 +162,8 @@ static void set_bitpool(btp_a2dp *a, uint8_t bitpool)
     unsigned int room = a->frame_room, count;
     size_t frame;
     uint8_t was = a->encoder.config.bitpool;
-    if (!btv_sbc_set_bitpool(&a->encoder, bitpool)) return;
+    if (bitpool < a->config[2] || bitpool > a->config[3] ||
+        !btv_sbc_set_bitpool(&a->encoder, bitpool)) return;
     frame = btv_sbc_frame_bytes(&a->encoder);
     for (count = 0; count < 15 && room >= frame; ++count) room -= frame;
     if (count == 0)
@@ -178,15 +179,18 @@ static void set_bitpool(btp_a2dp *a, uint8_t bitpool)
 static void adapt_bitpool(btc_core *core, btp_a2dp *a)
 {
     uint32_t backlog;
+    uint8_t minimum = a->config[2] > BITPOOL_MIN ? a->config[2] : BITPOOL_MIN;
     if ((int32_t)(core->now - a->adapt_at) < 0) return;
     a->adapt_at = core->now + ADAPT_MS;
     backlog = btc_link_backlog(core, a->link);
     if (backlog > BACKLOG_HIGH)
     {
         a->clear_since = core->now;
-        if (a->bitpool_now > BITPOOL_MIN + 2u)
+        if (a->bitpool_now > minimum)
         {
-            set_bitpool(a, (uint8_t)(a->bitpool_now - 2u));
+            uint8_t next = a->bitpool_now - minimum > 2u ?
+                           (uint8_t)(a->bitpool_now - 2u) : minimum;
+            set_bitpool(a, next);
             btc_note("A2DP: bitpool down to", a->bitpool_now);
         }
         return;
@@ -220,12 +224,7 @@ static int start_encoder(btc_core *core)
     config.bitpool = a->config[3];
     if (config.channel_mode == 0 || config.channel_mode == 1)
         return 0;                     /* system sound is stereo */
-    if (!btv_sbc_init(&a->encoder, &config))
-    {
-        /* The sink's maximum may be above what this mode allows. */
-        config.bitpool = 35;
-        if (!btv_sbc_init(&a->encoder, &config)) return 0;
-    }
+    if (!btv_sbc_init(&a->encoder, &config)) return 0;
     a->sample_rate = config.sample_rate;
     frame = btv_sbc_frame_bytes(&a->encoder);
     a->frame_bytes = (uint16_t)frame;
@@ -240,16 +239,28 @@ static int start_encoder(btc_core *core)
      * and the audio stuttered. */
     if (core->acl_mtu > 32u && room > (unsigned int)core->acl_mtu - 4u)
         room = (unsigned int)core->acl_mtu - 4u;
+    if (room <= 13u) return 0;         /* no room after RTP/SBC headers */
     room -= 13;
+    /* A smaller media MTU can still carry SBC at a lower bitpool within
+     * the agreed range. Try that before declaring the sink unusable. */
+    while (frame > room && a->encoder.config.bitpool > a->config[2])
+    {
+        if (!btv_sbc_set_bitpool(&a->encoder,
+                                 (uint8_t)(a->encoder.config.bitpool - 1u)))
+            return 0;
+        frame = btv_sbc_frame_bytes(&a->encoder);
+    }
+    a->frame_bytes = (uint16_t)frame;
     a->frame_room = (uint16_t)room;
     for (count = 0; count < 15 && room >= frame; ++count) room -= frame;
     if (count == 0) return 0;
     a->frames_per_packet = (uint16_t)count;
     a->bitpool_max = config.bitpool;
-    a->bitpool_now = config.bitpool;
+    a->bitpool_now = a->encoder.config.bitpool;
     /* Start where the CSR adapter is known to keep up (see adapt_bitpool),
      * and let the stream earn more. */
-    if (a->bitpool_now > BITPOOL_START) set_bitpool(a, BITPOOL_START);
+    if (a->bitpool_now > BITPOOL_START)
+        set_bitpool(a, a->config[2] > BITPOOL_START ? a->config[2] : BITPOOL_START);
     a->adapt_at = core->now + ADAPT_MS;
     a->clear_since = core->now;
     a->sequence = 1;
