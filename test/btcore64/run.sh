@@ -29,7 +29,7 @@ base = Path(sys.argv[1])
 usb=(base / 'port/c/native_usb').read_text()
 host=(base / 'port/c/host_bridge').read_text()
 usb=usb[usb.index('int btv_native_usb_inspect('):usb.index('int btv_native_usb_submit(')]
-host=host[host.index('int btv_host_bridge_inspect('):host.index('static int result_call(')]
+host=host[host.index('int btv_host_bridge_inspect('):host.index('int btv_host_bridge_voice(')]
 pre=r'''
 #include <stdio.h>
 #include <stdint.h>
@@ -45,25 +45,29 @@ static enum bridge_backend selected_backend;
 static btv_native_usb native_backend;
 static unsigned char nodes[3][128];
 static int n_nodes, freed, service_ok=1, pine, pi, pine_open, pi_open;
-static char opened_paths[3][128];
-static int n_opened;
+static char opened_paths[16][128];
+static int n_opened, n_closed, first_attempts, first_handles, fail_stage, fail_free, usb1_async;
 static int open_handle(const char *path, int output) {
     (void)output;
-    if (n_opened >= 3) return 0;
+    if (strstr(path,"USB1") && ++first_attempts == fail_stage) return 0;
+    assert(n_opened < 16);
     strcpy(opened_paths[n_opened], path);
     return ++n_opened;
 }
-static void close_handle(int handle) { (void)handle; }
+static void close_handle(int handle) { if (handle) n_closed++; }
 static int devicefs_handle(const char *device, int stream, uint32_t *owner, uint32_t *result) {
-    (void)device; *owner = 1; *result = (uint32_t)stream; return 1;
+    if (!strcmp(device,"USB1") && ++first_handles + 3 == fail_stage) return 0;
+    *owner = 1; *result = (uint32_t)stream; return 1;
 }
 static int service_connected(uint8_t **out) { *out = n_nodes ? nodes[0] : NULL; return service_ok; }
-static int free_service_record(uint8_t *p) { (void)p; freed++; return 1; }
-static int supports_async_control(const char *name) { return !strcmp(name, "USB2"); }
+static int free_service_record(uint8_t *p) { (void)p; freed++; return freed != fail_free; }
+static int supports_async_control(const char *name) { return !strcmp(name, "USB2") || (usb1_async && !strcmp(name,"USB1")); }
 static int btv_uart_inspect(void) { return pine; }
 static int btv_ro5_inspect(void) { return pi; }
 static int btv_uart_is_open(void) { return pine_open; }
 static int btv_ro5_is_open(void) { return pi_open; }
+static int btv_uart_open(void) { return pine_open=1; }
+static int btv_ro5_open(void) { return pi_open=1; }
 static int bridge_call(uint32_t r[6]) { (void)r; return 0; }
 static int find_alternate(btv_native_usb *t, uint8_t a, btv_usb_device *d) { (void)t; (void)a; (void)d; return 0; }
 '''
@@ -81,7 +85,7 @@ static void setup(int count, const char *first, const char *second) {
         memcpy(dev+18,config,sizeof config);
     }
 }
-static void reset(void) { selected_backend=BRIDGE_NONE; memset(&native_backend,0,sizeof native_backend); pine=pi=pine_open=pi_open=0; }
+static void reset(void) { selected_backend=BRIDGE_NONE; memset(&native_backend,0,sizeof native_backend); pine=pi=pine_open=pi_open=0; n_opened=n_closed=first_attempts=first_handles=fail_stage=fail_free=usb1_async=0; }
 int main(void) {
     btv_host_bridge_info info;
     reset(); setup(2,"USB1","USB2");
@@ -119,7 +123,51 @@ int main(void) {
     assert(strstr(opened_paths[0], "interface2;alternate0;endpoint1;interrupt") &&
            strstr(opened_paths[1], "interface2;alternate0;endpoint2;bulk") &&
            strstr(opened_paths[2], "interface2;alternate0;endpoint2;bulk"));
-    puts("adapter selection and composite stream opening passed");
+    {
+        int stage;
+        for (stage=1; stage<=6; stage++) {
+            reset(); setup(2,"USB1","USB2"); usb1_async=1; fail_stage=stage;
+            assert(btv_host_bridge_inspect(&info) && !strcmp(native_backend.device.name,"USB1"));
+            assert(btv_native_usb_open(&native_backend));
+            assert(!strcmp(native_backend.device.name,"USB2") && native_backend.opened);
+            assert(n_closed == (stage < 4 ? stage-1 : 3));
+            assert(n_opened-n_closed == 3 && freed == 4);
+            assert(btv_host_bridge_inspect(&info) && info.vendor == 2 && freed == 4);
+            assert(strstr(opened_paths[n_opened-3], "USB2") &&
+                   strstr(opened_paths[n_opened-2], "USB2") &&
+                   strstr(opened_paths[n_opened-1], "USB2"));
+        }
+        reset(); setup(2,"USB1","USB2"); usb1_async=1; fail_stage=2;
+        assert(btv_host_bridge_inspect(&info)); service_ok=0;
+        assert(!btv_native_usb_open(&native_backend) && !native_backend.opened &&
+               !strcmp(native_backend.device.name,"USB1") && n_opened==n_closed);
+        reset(); setup(2,"USB1","USB2"); usb1_async=1; fail_stage=2;
+        assert(btv_host_bridge_inspect(&info)); fail_free=3;
+        assert(!btv_native_usb_open(&native_backend) && !native_backend.opened &&
+               !strcmp(native_backend.device.name,"USB1") && n_opened==n_closed && freed==4);
+        reset(); setup(2,"USB1","USB3"); usb1_async=1; fail_stage=2;
+        assert(btv_host_bridge_inspect(&info));
+        assert(!btv_native_usb_open(&native_backend) && !native_backend.opened &&
+               !strcmp(native_backend.device.name,"USB1") && n_opened==n_closed && freed==4);
+    }
+    {
+        uint32_t error=99;
+        reset(); setup(2,"USB1","USB3"); usb1_async=1; fail_stage=2; pine=1;
+        assert(btv_host_bridge_inspect(&info) && selected_backend==BRIDGE_NATIVE);
+        assert(btv_host_bridge_open(&error)==BTV_HOST_BRIDGE_OK && !error &&
+               selected_backend==BRIDGE_UART && pine_open && n_opened==n_closed);
+        assert(btv_host_bridge_inspect(&info) && info.vendor==0x0a5c);
+        reset(); setup(2,"USB1","USB3"); usb1_async=1; fail_stage=2; pi=1;
+        assert(btv_host_bridge_inspect(&info) && selected_backend==BRIDGE_NATIVE);
+        assert(btv_host_bridge_open(&error)==BTV_HOST_BRIDGE_OK && !error &&
+               selected_backend==BRIDGE_RO5 && pi_open && n_opened==n_closed);
+        assert(btv_host_bridge_inspect(&info) && info.vendor==0x0a5c);
+        reset(); setup(2,"USB1","USB3"); usb1_async=1; fail_stage=2;
+        assert(btv_host_bridge_inspect(&info));
+        assert(btv_host_bridge_open(&error)==BTV_HOST_BRIDGE_IO_ERROR &&
+               selected_backend==BRIDGE_NATIVE && n_opened==n_closed);
+    }
+    puts("adapter selection, fallback and composite stream opening passed");
     return 0;
 }
 '''

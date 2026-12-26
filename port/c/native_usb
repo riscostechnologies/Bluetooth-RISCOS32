@@ -547,7 +547,7 @@ int btv_native_usb_inspect(btv_native_usb *transport)
     return 1;
 }
 
-int btv_native_usb_open(btv_native_usb *transport)
+static int open_selected(btv_native_usb *transport)
 {
     char event_path[128], acl_in_path[128], acl_out_path[128];
     int event_handle, acl_in_handle, acl_out_handle;
@@ -611,6 +611,55 @@ int btv_native_usb_open(btv_native_usb *transport)
     transport->opened = 1;
     transport->close_polls = 0;
     return 1;
+}
+
+
+/* If another client owns a selected adapter, try the other suitable USB
+ * controllers. Keep the first selection when none opens, for diagnostics. */
+int btv_native_usb_open(btv_native_usb *transport)
+{
+    btv_usb_device initial, candidate;
+    uint8_t *answer, *next, *record;
+    unsigned int size;
+    int opened, valid;
+    if (transport == NULL || !transport->detected || transport->opened ||
+        transport->removed || !transport->async_control)
+        return 0;
+    if (open_selected(transport)) return 1;
+    initial = transport->device;
+    if (!service_connected(&answer)) return 0;
+    opened = 0;
+    valid = 1;
+    while (answer != NULL)
+    {
+        memcpy(&next, answer, sizeof(next));
+        record = answer + sizeof(next);
+        size = (unsigned int)record[0] | ((unsigned int)record[1] << 8);
+        if (!opened &&
+            btv_usb_service_decode(record, size, 0, &candidate) == BTV_USB_READY &&
+            strcmp(candidate.name, initial.name) != 0 &&
+            supports_async_control(candidate.name))
+        {
+            transport->device = candidate;
+            opened = open_selected(transport);
+        }
+        if (!free_service_record(answer)) valid = 0;
+        answer = next;
+    }
+    if (!valid && opened)
+    {
+        close_handle(transport->acl_out_handle);
+        close_handle(transport->acl_in_handle);
+        close_handle(transport->event_handle);
+        transport->acl_out_handle = transport->acl_in_handle = 0;
+        transport->event_handle = 0;
+        transport->devicefs_handle = 0;
+        transport->acl_in_stream = transport->acl_out_stream = 0;
+        transport->opened = 0;
+        opened = 0;
+    }
+    if (!opened) transport->device = initial;
+    return opened;
 }
 
 int btv_native_usb_voice(btv_native_usb *transport, uint8_t alternate)

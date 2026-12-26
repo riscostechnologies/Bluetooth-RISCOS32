@@ -29,12 +29,18 @@ record with `OS_Module` reason 7. It accepts the standard Bluetooth class tuple
 E0/01/01 and the descriptor roles validated by `btv_usb_select`; it does not
 bind only by the current `USBn` enumeration name.
 
-One module workspace owns one controller. `open` claims interface 0 alternate 0
-in this order:
+One module workspace owns one controller. `open` claims the selected HCI
+interface at alternate 0 in this order:
 
-- event IN endpoint 1, interrupt;
-- ACL IN endpoint 2, bulk;
-- ACL OUT endpoint 2, bulk.
+- event IN, interrupt;
+- ACL IN, bulk;
+- ACL OUT, bulk.
+
+If opening a stream fails, already-opened streams are closed. The backend then
+tries other discovered controllers with asynchronous control support. If none
+can be opened, the bridge tries an available built-in Pinebook Pro or Raspberry
+Pi radio. The actual selected controller identity is used for firmware startup.
+The fallback has host tests but has not yet been verified on physical hardware.
 
 All DeviceFS special fields use the shared `btv_usb_stream_path` builder. Its
 semicolon-separated output is the only supported pathname construction path.

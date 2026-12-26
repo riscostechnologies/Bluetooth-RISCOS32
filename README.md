@@ -1,7 +1,7 @@
 # Bluetooth for RISC OS (32-bit)
 
 A Bluetooth host stack for 32-bit RISC OS 5 that works through a USB
-Bluetooth adapter or supported built-in radios. Version 1.19 (development).
+Bluetooth adapter or supported built-in radios. Version 1.20 (development).
 
 - **Audio:** plays the computer's sound through Bluetooth speakers and
   headphones (A2DP, SBC).
@@ -51,7 +51,9 @@ yet been tested with physical hardware. High-speed SCO voice is not supported.
 An adapter does not need a separate SCO voice interface for mice, keyboards
 or A2DP. Recognition of an adapter's USB layout does not guarantee that its
 chipset firmware or all of its features are supported; some vendor-specific
-firmware loaders have not yet been added.
+firmware loaders have not yet been added. If the first suitable USB adapter
+cannot be opened, the stack tries other suitable USB adapters, then an
+available built-in Pinebook Pro or Raspberry Pi radio.
 
 Experimental Intel USB firmware loading is included for selected controller
 identities, including matches for 8260, 8265, 9560, 9260 and newer families.

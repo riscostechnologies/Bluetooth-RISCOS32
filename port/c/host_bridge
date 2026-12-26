@@ -159,8 +159,20 @@ int btv_host_bridge_open(uint32_t *windows_error)
     if (selected_backend == BRIDGE_NATIVE)
     {
         if (windows_error != 0) *windows_error = 0;
-        return btv_native_usb_open(&native_backend) ? BTV_HOST_BRIDGE_OK :
-                                                     BTV_HOST_BRIDGE_IO_ERROR;
+        if (btv_native_usb_open(&native_backend)) return BTV_HOST_BRIDGE_OK;
+        /* A USB controller can be present but already owned by another
+         * client. Try the built-in radio before reporting failure. */
+        if (btv_uart_inspect() && btv_uart_open())
+        {
+            selected_backend = BRIDGE_UART;
+            return BTV_HOST_BRIDGE_OK;
+        }
+        if (btv_ro5_inspect() && btv_ro5_open())
+        {
+            selected_backend = BRIDGE_RO5;
+            return BTV_HOST_BRIDGE_OK;
+        }
+        return BTV_HOST_BRIDGE_IO_ERROR;
     }
     return result_call(values, windows_error);
 }
