@@ -1,5 +1,14 @@
 # BluetoothVoice changes
 
+## Development build 1.25 (26 Dec 2026)
+
+* Incomplete keyboard key or modifier groups leave their previous state alone,
+  while complete groups can still update. This prevents short classic and Low
+  Energy reports from releasing unreceived keys.
+* A partially received pointer axis contributes no movement rather than using
+  an incomplete value. Full rollover errors remain rejected.
+* Host and sanitizer tests pass; physical RISC OS hardware testing is pending.
+
 ## Development build 1.24 (26 Dec 2026)
 
 * Report-mode mice retain button state across separate report IDs and preserve

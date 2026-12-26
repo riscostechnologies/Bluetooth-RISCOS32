@@ -120,6 +120,11 @@ movement-only report from releasing a held button. The change has been tested
 with simulated classic Bluetooth and Low Energy mice; physical-device testing
 is still needed.
 
+Short keyboard reports leave incomplete key or modifier groups unchanged;
+complete groups can still update. Partially received pointer axes produce no
+movement. These behaviors have host simulations for classic and Low Energy
+input and have not yet been verified on physical hardware.
+
 Older cached keyboard layouts that contain modifiers but no recognised keys
 are read again without removing the bond. Existing ordinary keyboard and mouse
 caches remain usable. Controller layouts with a misread unsigned range are

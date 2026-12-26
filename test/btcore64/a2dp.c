@@ -196,11 +196,23 @@ void btv_hid_riscos_keyboard_detach(btv_hid_riscos *r, btv_hid_keyboard *k)
 void btv_hid_riscos_keyboard_report(btv_hid_riscos *r, btv_hid_keyboard *k,
                                     const uint8_t *rep, size_t n)
 { (void)r; (void)k; if (n >= 8) memcpy(last_kbd, rep, 8); kbd_reports++; }
+static int capture_keyboard_state;
+static uint8_t captured_keyboard[128];
+static unsigned captured_releases;
+static void capture_keyboard_key(void *context,int down,unsigned int key)
+{
+    (void)context;
+    if (key<128) {captured_keyboard[key]=(uint8_t)down;if(!down) ++captured_releases;}
+}
 void btv_hid_riscos_keyboard_bitmap(btv_hid_riscos *r, btv_hid_keyboard *k,
                                     uint8_t report_id, uint8_t mods, int have_mods, const uint8_t *keys)
 {
     unsigned int code, n = 2;
     (void)r; (void)k; (void)report_id;
+    if (capture_keyboard_state) {
+        btv_hid_sink sink;memset(&sink,0,sizeof sink);sink.key=capture_keyboard_key;
+        btv_hid_keyboard_bitmap(k,report_id,mods,have_mods,keys,&sink);
+    }
     memset(last_kbd, 0, sizeof last_kbd);
     memset(last_key_bits, 0, sizeof last_key_bits);
     if (keys) memcpy(last_key_bits, keys, sizeof last_key_bits);
@@ -949,6 +961,34 @@ static void hid_report_from_device(const uint8_t *data, unsigned int n)
 }
 
 /* Exercise separate report IDs through the actual classic HID interrupt path. */
+/* Short classic reports preserve previously held, unreceived key slots. */
+static void hid_short_keyboard(void)
+{
+    static const uint8_t full[]={0xa1,1,2,0,4,5,0,0,0,0};
+    static const uint8_t short_report[]={0xa1,1,0,0,4};
+    static const uint8_t empty[]={0xa1,1};
+    static const uint8_t up[]={0xa1,1,0,0,0,0,0,0,0,0};
+    btp_hid *h; unsigned i, before;
+    hid_reset(BTC_DEV_HID|BTC_DEV_KEYBOARD);prefer_boot=0;record_boot_device=1;
+    kbd_desc_build();build_record_for(kbd_desc,kbd_desc_bytes);
+    CHECK("classic short-report keyboard starts",btc_connect(&core,PEER,0,0,BTC_PROFILE_HID));
+    h=&core.profiles->hid[0];for(i=0;i<300 && h->state!=BTP_HID_READY;++i) pump(1);
+    CHECK("classic short-report keyboard reaches report mode",h->state==BTP_HID_READY && h->report_mode);
+    memset(captured_keyboard,0,sizeof captured_keyboard);captured_releases=0;capture_keyboard_state=1;
+    hid_report_from_device(full,sizeof full);pump(5);
+    CHECK("classic keyboard presses shift and keys",captured_keyboard[BTV_KEY_ShiftLeft] &&
+          captured_keyboard[BTV_KEY_LetterA] && captured_keyboard[BTV_KEY_LetterB]);
+    hid_report_from_device(short_report,sizeof short_report);pump(5);
+    CHECK("short classic keyboard report keeps unreceived keys",!captured_keyboard[BTV_KEY_ShiftLeft] &&
+          captured_keyboard[BTV_KEY_LetterA] && captured_keyboard[BTV_KEY_LetterB] && captured_releases==1);
+    before=kbd_reports;hid_report_from_device(empty,sizeof empty);pump(5);
+    CHECK("empty classic keyboard report emits no update",kbd_reports==before && captured_releases==1);
+    hid_report_from_device(up,sizeof up);pump(5);
+    CHECK("complete classic key-up releases held keys",!captured_keyboard[BTV_KEY_LetterA] &&
+          !captured_keyboard[BTV_KEY_LetterB] && captured_releases==3);
+    capture_keyboard_state=0;
+}
+
 static void hid_split_pointer(void)
 {
     static const uint8_t down[]={0xa1,1,1},up[]={0xa1,1,0},move[]={0xa1,2,7,0};
@@ -1441,6 +1481,7 @@ int main(void)
 	stalls_and_pauses();
 	reconnect();
 	hid_outgoing();
+	hid_short_keyboard();
 	hid_split_pointer();
 	hid_incoming();
 	hid_slow_pairing();

@@ -72,11 +72,23 @@ void btv_hid_riscos_keyboard_detach(btv_hid_riscos *r, btv_hid_keyboard *k)
 void btv_hid_riscos_keyboard_report(btv_hid_riscos *r, btv_hid_keyboard *k,
                                     const uint8_t *rep, size_t n)
 { (void)r; (void)k; kb_reports++; memcpy(last_kb, rep, n < 8 ? n : 8); }
+static int capture_keyboard_state;
+static uint8_t captured_keyboard[128];
+static unsigned captured_releases;
+static void capture_keyboard_key(void *context,int down,unsigned int key)
+{
+    (void)context;
+    if (key<128) {captured_keyboard[key]=(uint8_t)down;if(!down) ++captured_releases;}
+}
 void btv_hid_riscos_keyboard_bitmap(btv_hid_riscos *r, btv_hid_keyboard *k,
                                     uint8_t report_id, uint8_t mods, int have_mods, const uint8_t *keys)
 {
     unsigned int code, n = 2;
     (void)r; (void)k; (void)report_id;
+    if (capture_keyboard_state) {
+        btv_hid_sink sink;memset(&sink,0,sizeof sink);sink.key=capture_keyboard_key;
+        btv_hid_keyboard_bitmap(k,report_id,mods,have_mods,keys,&sink);
+    }
     memset(last_kb, 0, sizeof last_kb);
     memset(last_key_bits, 0, sizeof last_key_bits);
     if (keys) memcpy(last_key_bits, keys, sizeof last_key_bits);
@@ -601,6 +613,7 @@ static void att_from_host(const uint8_t *p, unsigned int n)
                     else if (h == 0x0030) r[1] = 2;
                     else if (h == 0x0037) r[1] = 3;
                 }
+                if (cur_map == keyboard_map && h == 0x002c) r[1] = 1;
 				att_reply(r, 3);
 				return;
 			}
@@ -763,6 +776,26 @@ static void split_pointer_over_le(void)
     CHECK("split LE movement keeps button down",mouse_events==2 && last_mouse.buttons==1 && last_mouse.dx==7);
     notify(H_MOUSE_IN,up,sizeof up);pump(6);
     CHECK("split LE button up delivered",mouse_events==3 && last_mouse.buttons==0);
+}
+
+/* Short notifications must not turn unreceived keys into releases. */
+static void short_keyboard_over_le(void)
+{
+    static const uint8_t full[]={2,0,4,5,0,0,0,0},short_report[]={0,0,4},up[]={0,0,0,0,0,0,0,0};
+    reset_world();scenario=JUST_WORKS;cur_map=keyboard_map;cur_map_len=sizeof keyboard_map;
+    connect_and_drive();
+    CHECK("LE keyboard reaches report mode",le()->state==BTP_LE_READY && le()->report_mode);
+    memset(captured_keyboard,0,sizeof captured_keyboard);captured_releases=0;capture_keyboard_state=1;
+    notify(H_MOUSE_IN,full,sizeof full);pump(6);
+    CHECK("LE keyboard presses shift and keys",captured_keyboard[BTV_KEY_ShiftLeft] &&
+          captured_keyboard[BTV_KEY_LetterA] && captured_keyboard[BTV_KEY_LetterB]);
+    notify(H_MOUSE_IN,short_report,sizeof short_report);pump(6);
+    CHECK("short LE keyboard report keeps unreceived keys",!captured_keyboard[BTV_KEY_ShiftLeft] &&
+          captured_keyboard[BTV_KEY_LetterA] && captured_keyboard[BTV_KEY_LetterB] && captured_releases==1);
+    notify(H_MOUSE_IN,up,sizeof up);pump(6);
+    CHECK("complete LE key-up releases held keys",!captured_keyboard[BTV_KEY_LetterA] &&
+          !captured_keyboard[BTV_KEY_LetterB] && captured_releases==3);
+    capture_keyboard_state=0;
 }
 
 static void just_works(void)
@@ -1504,6 +1537,7 @@ int main(void)
 	reconnect();
 	fast_reconnect();
 	split_pointer_over_le();
+	short_keyboard_over_le();
 	passkey();
 	refusals();
 	extras_over_le();

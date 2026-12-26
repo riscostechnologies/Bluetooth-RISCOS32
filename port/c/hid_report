@@ -392,13 +392,36 @@ static int32_t signed_bits(const uint8_t *report, size_t bytes,
     return (int32_t)v;
 }
 
+/* Missing bits do not represent zero. A field is available only if every
+ * bit in it arrived; keyboard groups are updated as complete snapshots. */
+static int bits_available(uint32_t offset, uint32_t count, size_t bytes)
+{
+    return count != 0 && (offset + count + 7u) / 8u <= bytes;
+}
+
+static int field_available(const btv_hid_field *f, size_t bytes)
+{
+    return bits_available(f->offset, (uint32_t)f->size * f->count, bytes);
+}
+
 int btv_hid_map_decode(const btv_hid_map *m, uint8_t id, const uint8_t *report,
                        size_t bytes, btv_hid_event *e)
 {
     unsigned int i, k;
     unsigned int nkeys = 0;
+    int incomplete_modifiers = 0, incomplete_keys = 0;
+    if (e == NULL) return 0;
     memset(e, 0, sizeof(*e));
     e->report_id = id;
+    if (m == NULL || (bytes != 0 && report == NULL)) return 0;
+    for (i = 0; i < m->fields_used; ++i)
+    {
+        const btv_hid_field *f = &m->fields[i];
+        if (f->report_id != id || field_available(f, bytes)) continue;
+        if (f->kind == BTV_HIDF_MODIFIERS) incomplete_modifiers = 1;
+        if (f->kind == BTV_HIDF_KEYS || f->kind == BTV_HIDF_KEY_BITS)
+            incomplete_keys = 1;
+    }
     for (i = 0; i < m->fields_used; ++i)
     {
         const btv_hid_field *f = &m->fields[i];
@@ -419,12 +442,25 @@ int btv_hid_map_decode(const btv_hid_map *m, uint8_t id, const uint8_t *report,
                 }
             }
             break;
-        case BTV_HIDF_X: e->pointer = 1; e->dx = signed_bits(report, bytes, f); break;
-        case BTV_HIDF_Y: e->pointer = 1; e->dy = signed_bits(report, bytes, f); break;
-        case BTV_HIDF_WHEEL: e->pointer = 1; e->wheel = signed_bits(report, bytes, f); break;
-        case BTV_HIDF_PAN: e->pointer = 1; e->pan = signed_bits(report, bytes, f); break;
+        case BTV_HIDF_X:
+            e->pointer = 1;
+            if (field_available(f, bytes)) e->dx = signed_bits(report, bytes, f);
+            break;
+        case BTV_HIDF_Y:
+            e->pointer = 1;
+            if (field_available(f, bytes)) e->dy = signed_bits(report, bytes, f);
+            break;
+        case BTV_HIDF_WHEEL:
+            e->pointer = 1;
+            if (field_available(f, bytes)) e->wheel = signed_bits(report, bytes, f);
+            break;
+        case BTV_HIDF_PAN:
+            e->pointer = 1;
+            if (field_available(f, bytes)) e->pan = signed_bits(report, bytes, f);
+            break;
         case BTV_HIDF_MODIFIERS:
             e->keyboard = 1;
+            if (incomplete_modifiers) break;
             e->has_modifiers = 1;
             for (k = 0; k < f->count; ++k)
                 if (get_bits(report, bytes, f->offset + k, 1) &&
@@ -433,6 +469,20 @@ int btv_hid_map_decode(const btv_hid_map *m, uint8_t id, const uint8_t *report,
             break;
         case BTV_HIDF_KEYS:
             e->keyboard = 1;
+            if (incomplete_keys)
+            {
+                /* Still honour any complete rollover/error codes received. */
+                for (k = 0; k < f->count && f->size <= 16; ++k)
+                {
+                    uint32_t at = (uint32_t)f->offset + k * f->size;
+                    if (bits_available(at, f->size, bytes))
+                    {
+                        uint32_t code = get_bits(report, bytes, at, f->size);
+                        if (code >= 1u && code <= 3u) e->key_error = 1;
+                    }
+                }
+                break;
+            }
             e->has_keys = 1;
             for (k = 0; k < f->count; ++k)
             {
@@ -448,6 +498,7 @@ int btv_hid_map_decode(const btv_hid_map *m, uint8_t id, const uint8_t *report,
             break;
         case BTV_HIDF_KEY_BITS:
             e->keyboard = 1;
+            if (incomplete_keys) break;
             e->has_keys = 1;
             for (k = 0; k < f->count; ++k)
             {

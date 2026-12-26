@@ -515,10 +515,77 @@ static void split_pointer(void)
     }
 }
 
+static void incomplete_keyboard_reports(void)
+{
+    btv_hid_map m; btv_hid_event e; btv_hid_keyboard kb;
+    struct log l; btv_hid_sink sink;
+    uint8_t full[]={2,0,4,5,0,0,0,0}, partial[]={0,0,4}, up[8]={0};
+    uint8_t partial_axis[]={0,0,0xff}, full_axis[]={0,0,0xff,0xff};
+    uint8_t mixed[]={1,1,1};
+    memset(&l,0,sizeof l);memset(&sink,0,sizeof sink);sink.context=&l;sink.key=on_key;
+    btv_hid_keyboard_init(&kb);parse(&m,keyboard_map,sizeof keyboard_map,5);
+    CHECK("full keyboard report decodes",btv_hid_map_finish(&m) &&
+          btv_hid_map_decode(&m,1,full,sizeof full,&e) && e.has_keys && e.has_modifiers);
+    btv_hid_keyboard_bitmap(&kb,e.report_id,e.modifiers,e.has_modifiers,e.key_bits,&sink);
+    CHECK("shift and both keys are pressed",l.count==3 && (kb.last[0]&2) &&
+          (kb.down[BTV_KEY_LetterA>>3] & (1u<<(BTV_KEY_LetterA&7))) &&
+          (kb.down[BTV_KEY_LetterB>>3] & (1u<<(BTV_KEY_LetterB&7))));
+    l.count=0;
+    CHECK("partial keyboard array is marked absent",
+          btv_hid_map_decode(&m,1,partial,sizeof partial,&e) && e.has_modifiers && !e.has_keys);
+    btv_hid_keyboard_bitmap(&kb,e.report_id,e.modifiers,e.has_modifiers,e.has_keys?e.key_bits:NULL,&sink);
+    CHECK("complete modifier update is applied without releasing missing keys",
+          l.count==1 && l.keys[0]==-(int)BTV_KEY_ShiftLeft-1 &&
+          (kb.down[BTV_KEY_LetterA>>3] & (1u<<(BTV_KEY_LetterA&7))) &&
+          (kb.down[BTV_KEY_LetterB>>3] & (1u<<(BTV_KEY_LetterB&7))));
+    l.count=0;
+    { uint8_t error_short[]={0,0,1};
+      CHECK("rollover in a partial array is still reported",
+            btv_hid_map_decode(&m,1,error_short,sizeof error_short,&e) && e.key_error && !e.has_keys); }
+    CHECK("empty keyboard report has no complete groups",
+          btv_hid_map_decode(&m,1,NULL,0,&e) && !e.has_modifiers && !e.has_keys);
+    btv_hid_keyboard_bitmap(&kb,e.report_id,e.modifiers,e.has_modifiers,NULL,&sink);
+    CHECK("empty report does not release keys",l.count==0);
+    (void)btv_hid_map_decode(&m,1,up,sizeof up,&e);
+    btv_hid_keyboard_bitmap(&kb,e.report_id,e.modifiers,e.has_modifiers,e.key_bits,&sink);
+    CHECK("a complete key-up report releases both keys",l.count==2 &&
+          !(kb.down[BTV_KEY_LetterA>>3] & (1u<<(BTV_KEY_LetterA&7))) &&
+          !(kb.down[BTV_KEY_LetterB>>3] & (1u<<(BTV_KEY_LetterB&7))));
+    btv_hid_map_init(&m);m.fields_used=4;m.has_keyboard=1;
+    m.fields[0]=(btv_hid_field){.report_id=1,.kind=BTV_HIDF_MODIFIERS,.size=1,.count=1,.aux=1,.offset=0};
+    m.fields[1]=(btv_hid_field){.report_id=1,.kind=BTV_HIDF_MODIFIERS,.size=1,.count=1,.aux=2,.offset=8};
+    m.fields[2]=(btv_hid_field){.report_id=1,.kind=BTV_HIDF_KEY_BITS,.size=1,.count=1,.aux=4,.offset=16};
+    m.fields[3]=(btv_hid_field){.report_id=1,.kind=BTV_HIDF_KEY_BITS,.size=1,.count=1,.aux=5,.offset=24};
+    CHECK("one missing modifier field suppresses the modifier snapshot",
+          btv_hid_map_decode(&m,1,mixed,1,&e) && !e.has_modifiers && !e.has_keys);
+    CHECK("all modifiers can update while some key fields are missing",
+          btv_hid_map_decode(&m,1,mixed,sizeof mixed,&e) && e.has_modifiers && e.modifiers==6 && !e.has_keys);
+    parse(&m,mouse_map,sizeof mouse_map,22);
+    CHECK("partial signed axis does not create motion",
+          btv_hid_map_decode(&m,2,partial_axis,sizeof partial_axis,&e) && e.dx==0);
+    CHECK("complete signed axis still decodes",
+          btv_hid_map_decode(&m,2,full_axis,sizeof full_axis,&e) && e.dx==-1);
+    CHECK("NULL data with nonzero length is rejected",!btv_hid_map_decode(&m,2,NULL,1,&e));
+    {
+        uint8_t unaligned[]={0x80,0x81,0x01};
+        btv_hid_map_init(&m);m.fields_used=2;m.has_keyboard=1;
+        m.fields[0]=(btv_hid_field){.report_id=7,.kind=BTV_HIDF_MODIFIERS,.size=1,.count=2,.aux=0,.offset=7};
+        m.fields[1]=(btv_hid_field){.report_id=7,.kind=BTV_HIDF_KEY_BITS,.size=1,.count=2,.aux=4,.offset=15};
+        CHECK("modifier crossing a byte boundary is not partly applied",
+              btv_hid_map_decode(&m,7,unaligned,1,&e) && !e.has_modifiers && !e.has_keys);
+        CHECK("complete unaligned modifiers do not expose a partial key bitmap",
+              btv_hid_map_decode(&m,7,unaligned,2,&e) && e.has_modifiers && e.modifiers==3 && !e.has_keys);
+        CHECK("unaligned keyboard fields decode when all bits arrive",
+              btv_hid_map_decode(&m,7,unaligned,3,&e) && e.has_keys &&
+              e.has_modifiers && (e.key_bits[0]&0x30)==0x30);
+    }
+}
+
 int main(void)
 {
 	descriptor();
 	split_pointer();
+	incomplete_keyboard_reports();
 	realistic();
 	keyboard();
 	into_the_sink();

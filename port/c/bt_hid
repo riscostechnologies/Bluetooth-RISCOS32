@@ -432,7 +432,7 @@ static void report_input(btc_core *core, btp_hid *h, const uint8_t *data,
         btv_hid_map_decode(&h->map, id, payload, payload_bytes, &e))
     {
         handled = 1;
-        if (e.keyboard) deliver_keyboard(core, h, &e);
+        if (e.keyboard && (e.has_modifiers || e.has_keys)) deliver_keyboard(core, h, &e);
         if (e.pointer) deliver_pointer(core, h, &e);
     }
     if (btv_hid_extras_wants(&h->extras, id) &&

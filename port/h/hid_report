@@ -110,7 +110,9 @@ int btv_hid_map_legacy_needs_refresh(const btv_hid_map *m);
 /* 1 when input report `id` (0 for none) carries pointer or keyboard fields. */
 int btv_hid_map_wants(const btv_hid_map *m, uint8_t id);
 /* Decode `bytes` octets of input report `id` (payload without the ID).
- * Returns 1 when something was decoded. The event is fully written. */
+ * Incomplete keyboard groups are marked absent and incomplete pointer axes
+ * contribute no movement. Returns 1 when the ID has known fields. The event
+ * is fully written. */
 int btv_hid_map_decode(const btv_hid_map *m, uint8_t id,
                        const uint8_t *report, size_t bytes,
                        btv_hid_event *event);

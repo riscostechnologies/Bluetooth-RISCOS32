@@ -1486,7 +1486,7 @@ static void report_notification(btc_core *core, btp_le *l, uint16_t handle,
         if (btv_hid_map_wants(&l->map, c->report_id) &&
             btv_hid_map_decode(&l->map, c->report_id, report, bytes, &e))
         {
-            if (e.keyboard && !e.key_error)
+            if (e.keyboard && (e.has_modifiers || e.has_keys) && !e.key_error)
             {
                 if (!l->keyboard)
                 {
