@@ -94,7 +94,15 @@ static void lane_pump(btc_core *core, unsigned int lane)
         btc_rc_entry *e = &core->rc[core->rc_current[lane]];
         btc_link *link = btc_link_by_address(core, e->address);
         uint32_t limit = lane == 0 ? BTC_RC_LE_ATTEMPT_MS : BTC_RC_ATTEMPT_MS;
-        if (link != 0 && link->state == BTC_LINK_OPEN)
+        if (e->state == BTC_RC_DROPPED)
+        {
+            /* The page may still be completing after the user asked to
+             * disconnect. Keep the lane until it no longer connects, but
+             * never convert the dropped entry back into a retry. */
+            if (link != 0 && link->state == BTC_LINK_CONNECTING) return;
+            core->rc_current[lane] = 0xff;
+        }
+        else if (link != 0 && link->state == BTC_LINK_OPEN)
         {
             e->state = BTC_RC_DONE;
             core->rc_current[lane] = 0xff;
@@ -180,6 +188,11 @@ void btc_rc_pump(btc_core *core)
 {
     unsigned int i, waiting = 0;
     if (!core->rc_active) return;
+    /* Settings can change after the start-up list was built.  Honour a
+     * device's opt-out before attempting it or scheduling another page. */
+    for (i = 0; i < core->rc_count; ++i)
+        if (!btc_rc_auto(core->rc[i].address))
+            core->rc[i].state = BTC_RC_DROPPED;
     if (core->now - core->rc_began >= BTC_RC_WINDOW_MS && !core->rc_slow)
     {
         /* The start-up window is over: Low Energy devices are left to the

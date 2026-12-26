@@ -133,7 +133,8 @@ static void connect_failed(btc_core *core, btc_link *link, uint32_t area,
     ++core->stats.connect_failures;
     core->stats.connect_last_status = status;
     btc_note("connection failed, status", status);
-    if (!link->le && link->outgoing && link->user_retries < USER_CONNECT_RETRIES &&
+    if (!link->closing_sent && !link->le && link->outgoing &&
+        link->user_retries < USER_CONNECT_RETRIES &&
         status_is_retryable(status) && !core->retry_pending)
     {
         core->retry_pending = 1;
@@ -1444,7 +1445,20 @@ static void link_disconnect(btc_core *core, btc_link *link, uint8_t reason)
 int btc_disconnect(btc_core *core, const uint8_t address[6])
 {
     btc_link *link = btc_link_by_address(core, address);
-    if (link == 0) return 0;
+    int cancelled = 0;
+    /* A failed or deferred page may have no link by the time the user
+     * asks to disconnect. Do not let that queued request start later. */
+    if (core->retry_pending && memcmp(core->retry_address, address, 6) == 0)
+    {
+        core->retry_pending = 0;
+        cancelled = 1;
+    }
+    if (core->deferred && memcmp(core->deferred_address, address, 6) == 0)
+    {
+        core->deferred = 0;
+        cancelled = 1;
+    }
+    if (link == 0) return cancelled;
     link_disconnect(core, link, 0x13);
     return 1;
 }

@@ -23,6 +23,7 @@
 #include <string.h>
 
 #include "bt_core.h"
+#include "bt_reconnect.h"
 #include "check.h"
 
 /* ---------------------------------------------------------------- the fake */
@@ -763,6 +764,98 @@ static void connect_retry(void)
 	pump(4);
 	CHECK("it is not retried by the core", count_opcode(m, 0x0405) == 1 &&
 	      core.last_problem == 0x0304u);
+}
+
+static void cancel_reconnection(void)
+{
+	uint8_t e[13] = { 0x03, 11, 0x04, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0 };
+	unsigned int before;
+	memcpy(e + 5, PEER, 6);
+
+	printf("cancel a pending reconnection\n");
+	rig();
+	btc_rc_set_enabled(1);
+	btc_rc_set_auto(PEER, 1);
+	btc_key_store(&core, PEER, 0)->flags = BTC_DEV_HID | BTC_DEV_KEYBOARD;
+	btc_rc_ready(&core);
+	before = mark();
+	pump(4);
+	CHECK("automatic page began", count_opcode(before, 0x0405) == 1 && core.rc_current[1] != 0xff);
+	btc_rc_user_dropped(&core, PEER);
+	CHECK("disconnect cancels the pending link", btc_disconnect(&core, PEER));
+	send_event(e, sizeof e);
+	pump(4);
+	clock_ms += 10000;
+	pump(4);
+	CHECK("automatic page does not restart after disconnect", count_opcode(before, 0x0405) == 1);
+	CHECK("automatic entry stays dropped", core.rc[0].state == BTC_RC_DROPPED);
+
+	rig();
+	btc_key_store(&core, PEER, 0)->flags = BTC_DEV_HID | BTC_DEV_KEYBOARD;
+	btc_rc_ready(&core);
+	before = mark();
+	pump(4);
+	btc_rc_user_dropped(&core, PEER);
+	CHECK("in-flight automatic page can be cancelled", btc_disconnect(&core, PEER));
+	e[2] = 0; e[3] = 0x41;
+	send_event(e, sizeof e);
+	pump(8);
+	CHECK("late connection is disconnected", count_opcode(before, 0x0406) == 1);
+	CHECK("late connection does not reinstate auto reconnect", core.rc[0].state == BTC_RC_DROPPED);
+	e[2] = 0x04; e[3] = 0;
+
+	rig();
+	before = mark();
+	CHECK("manual page begins", btc_connect(&core, PEER, 0, 0, BTC_PROFILE_HID));
+	pump(4);
+	CHECK("manual page can be cancelled", btc_disconnect(&core, PEER));
+	send_event(e, sizeof e);
+	pump(4);
+	clock_ms += 10000;
+	pump(4);
+	CHECK("cancelled manual page is not retried", count_opcode(before, 0x0405) == 1);
+
+	rig();
+	before = mark();
+	CHECK("manual page begins before deferred retry", btc_connect(&core, PEER, 0, 0, BTC_PROFILE_HID));
+	pump(4);
+	send_event(e, sizeof e);
+	pump(4);
+	CHECK("a retry was scheduled", core.retry_pending != 0);
+	CHECK("scheduled retry can be cancelled", btc_disconnect(&core, PEER));
+	clock_ms += 10000;
+	pump(4);
+	CHECK("cancelled scheduled retry stays cancelled", count_opcode(before, 0x0405) == 1);
+
+	rig();
+	core.deferred = 1;
+	memcpy(core.deferred_address, PEER, 6);
+	CHECK("a different address cannot cancel a deferred page",
+	      !btc_disconnect(&core, (const uint8_t *)"\1\2\3\4\5\6") && core.deferred);
+	CHECK("the deferred page can be cancelled", btc_disconnect(&core, PEER) && !core.deferred);
+
+	rig();
+	btc_rc_set_auto(PEER, 1);
+	btc_key_store(&core, PEER, 0)->flags = BTC_DEV_HID | BTC_DEV_KEYBOARD;
+	btc_rc_ready(&core);
+	btc_rc_set_auto(PEER, 0);
+	before = mark();
+	pump(5);
+	CHECK("turning off auto-reconnect stops a waiting page", count_opcode(before, 0x0405) == 0);
+	btc_rc_set_auto(PEER, 1);
+
+	rig();
+	btc_key_store(&core, PEER, 0)->flags = BTC_DEV_HID | BTC_DEV_KEYBOARD;
+	btc_rc_ready(&core);
+	before = mark();
+	pump(4);
+	btc_rc_set_auto(PEER, 0);
+	send_event(e, sizeof e);
+	pump(4);
+	clock_ms += 10000;
+	pump(4);
+	CHECK("turning off auto-reconnect prevents an in-flight page being retried", count_opcode(before, 0x0405) == 1);
+	btc_rc_set_auto(PEER, 1);
 }
 
 static void incoming(void)
@@ -1559,6 +1652,7 @@ int main(void)
 	names();
 	crowded();
 	connect_retry();
+	cancel_reconnection();
 	incoming();
 	inquiry_retry();
 	pairing();

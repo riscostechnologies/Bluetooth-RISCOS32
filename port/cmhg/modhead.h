@@ -15,8 +15,8 @@
 
 #define Module_Title		"BluetoothVoice"
 #define Module_Help		"BluetoothVoice"
-#define Module_VersionString	"1.04"
-#define Module_VersionNumber	28
+#define Module_VersionString	"1.05"
+#define Module_VersionNumber	29
 #ifndef Module_Date
 #define Module_Date		"26 Dec 2026"
 #endif

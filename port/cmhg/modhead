@@ -2,7 +2,7 @@
 ; Copyright (C) RISC OS Technologies 2026
 ; BluetoothVoice module boundary. Development allocations only.
 title-string: BluetoothVoice
-help-string: BluetoothVoice 1.04
+help-string: BluetoothVoice 1.05
 date-string: 26 Dec 2026
 
 ; Module entry points. The initial backend has no retained resources.
