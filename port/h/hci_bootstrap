@@ -56,6 +56,28 @@ enum btv_boot_vendor
 int btv_hci_intel_usb(uint16_t vendor, uint16_t product);
 int btv_hci_bootstrap_intel_probe(btv_hci_bootstrap *boot);
 
+/* Intel signed SFI transport plan. The image remains unmodified and must
+ * stay alive until the transfer ends. open validates the complete command
+ * stream before a caller can send any bytes. next is stable until ack. */
+typedef struct btv_intel_sfi
+{
+    const uint8_t *image;
+    size_t bytes, scan, send, ready;
+    size_t staged_offset, staged_bytes, staged_scan, staged_ready;
+    uint32_t boot_param;
+    uint8_t engine, header_step, staged_type, staged;
+} btv_intel_sfi;
+int btv_intel_sfi_open(btv_intel_sfi *plan, const uint8_t *image, size_t bytes,
+                       uint8_t hw_variant, uint8_t engine);
+int btv_intel_sfi_next(btv_intel_sfi *plan, uint8_t *type,
+                       const uint8_t **data, size_t *bytes);
+/* Wrap the staged fragment in the Intel HCI command for USB bulk OUT. */
+size_t btv_intel_sfi_command(btv_intel_sfi *plan, uint8_t *output, size_t capacity);
+int btv_intel_sfi_ack(btv_intel_sfi *plan);
+/* Only a complete successful 0xfc09 response advances the staged fragment.
+ * Return 1 for an acknowledgement, 0 for an unrelated event, -1 on error. */
+int btv_intel_sfi_ack_event(btv_intel_sfi *plan, const uint8_t *event, size_t bytes);
+
 /* Ask the controller who made it before Reset, so that a Realtek chip can
  * be sent its patch. Call after start, before the first command. */
 int btv_hci_bootstrap_vendor_probe(btv_hci_bootstrap *boot);

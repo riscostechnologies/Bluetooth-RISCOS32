@@ -55,6 +55,158 @@ static uint16_t read16(const uint8_t *p)
     return (uint16_t)((uint16_t)p[0] | ((uint16_t)p[1] << 8));
 }
 
+static uint32_t read32(const uint8_t *p)
+{
+    return (uint32_t)p[0] | (uint32_t)p[1] << 8 |
+           (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24;
+}
+
+/* Intel SFI transport boundaries from FreeBSD iwmbtfw. These functions
+ * inspect the documented container, not the controller firmware itself;
+ * all signed image bytes are sent as supplied and are never modified. */
+int btv_intel_sfi_open(btv_intel_sfi *plan, const uint8_t *image, size_t bytes,
+                       uint8_t variant, uint8_t engine)
+{
+    size_t offset, at, ready = 0;
+    uint32_t boot_param = 0;
+    int found = 0;
+    btv_intel_sfi candidate;
+    if (plan == NULL || image == NULL || engine > 1) return 0;
+    if (variant == 0x0bu || variant == 0x0cu ||
+        (variant >= 0x11u && variant <= 0x14u))
+    {
+        if (engine != 0) return 0;
+        offset = 644;
+    }
+    else if (variant >= 0x17u && variant <= 0x3fu) offset = 964;
+    else return 0;
+    if (bytes < offset || read32(image + 8) != 0x00010000u) return 0;
+    if (offset == 964 && (image[644] != 0x06 ||
+                          read32(image + 652) != 0x00020000u)) return 0;
+    at = offset;
+    while (at < bytes)
+    {
+        size_t record;
+        if (bytes - at < 3) return 0;
+        record = 3u + image[at + 2];
+        if (record > bytes - at) return 0;
+        if (read16(image + at) == 0xfc0eu)
+        {
+            if (image[at + 2] < 4 || found) return 0;
+            boot_param = read32(image + at + 3);
+            found = 1;
+        }
+        at += record;
+        ready += record;
+        while (ready >= 252u) ready -= 252u;
+        if (ready % 4u == 0) ready = 0;
+    }
+    if (!found || ready != 0) return 0;
+    memset(&candidate, 0, sizeof candidate);
+    candidate.image = image;
+    candidate.bytes = bytes;
+    candidate.scan = candidate.send = offset;
+    candidate.engine = engine;
+    candidate.boot_param = boot_param;
+    *plan = candidate;
+    return 1;
+}
+
+int btv_intel_sfi_next(btv_intel_sfi *plan, uint8_t *type,
+                       const uint8_t **data, size_t *bytes)
+{
+    static const uint16_t rsa_offsets[] = {0,128,256,388,516};
+    static const uint8_t rsa_types[] = {0,3,3,2,2};
+    static const uint16_t ecdsa_offsets[] = {644,772,868};
+    static const uint8_t ecdsa_lengths[] = {128,96,96};
+    static const uint8_t ecdsa_types[] = {0,3,2};
+    size_t scan, ready, chunk = 0;
+    unsigned int header_count;
+    if (plan == NULL || plan->image == NULL || type == NULL || data == NULL || bytes == NULL)
+        return -1;
+    header_count = plan->engine ? 3u : 5u;
+    if (!plan->staged && plan->header_step < header_count)
+    {
+        unsigned int step = plan->header_step;
+        plan->staged_offset = plan->engine ? ecdsa_offsets[step] : rsa_offsets[step];
+        plan->staged_bytes = plan->engine ? ecdsa_lengths[step] : 128u;
+        plan->staged_type = plan->engine ? ecdsa_types[step] : rsa_types[step];
+        plan->staged = 1;
+    }
+    if (!plan->staged)
+    {
+        scan = plan->scan;
+        ready = plan->ready;
+        for (;;)
+        {
+            if (ready >= 252u) { chunk = 252u; break; }
+            if (ready != 0 && ready % 4u == 0) { chunk = ready; break; }
+            if (scan == plan->bytes) break;
+            /* open has already validated every record and bound. */
+            ready += 3u + plan->image[scan + 2];
+            scan += 3u + plan->image[scan + 2];
+        }
+        if (chunk == 0) return 0;
+        plan->staged_offset = plan->send;
+        plan->staged_bytes = chunk;
+        plan->staged_type = 1;
+        plan->staged_scan = scan;
+        plan->staged_ready = ready - chunk;
+        plan->staged = 1;
+    }
+    *type = plan->staged_type;
+    *data = plan->image + plan->staged_offset;
+    *bytes = plan->staged_bytes;
+    return 1;
+}
+
+size_t btv_intel_sfi_command(btv_intel_sfi *plan, uint8_t *output, size_t capacity)
+{
+    uint8_t parameters[253], type;
+    const uint8_t *data;
+    size_t bytes;
+    if (btv_intel_sfi_next(plan, &type, &data, &bytes) != 1 || bytes > 252u)
+        return 0;
+    parameters[0] = type;
+    memcpy(parameters + 1, data, bytes);
+    return btv_hci_command(output, capacity, 0xfc09u, parameters, bytes + 1u);
+}
+
+int btv_intel_sfi_ack(btv_intel_sfi *plan)
+{
+    unsigned int header_count;
+    if (plan == NULL || !plan->staged) return 0;
+    header_count = plan->engine ? 3u : 5u;
+    if (plan->header_step < header_count) ++plan->header_step;
+    else
+    {
+        plan->send += plan->staged_bytes;
+        plan->scan = plan->staged_scan;
+        plan->ready = plan->staged_ready;
+    }
+    plan->staged = 0;
+    return 1;
+}
+
+int btv_intel_sfi_ack_event(btv_intel_sfi *plan, const uint8_t *event, size_t bytes)
+{
+    size_t expected;
+    if (plan == NULL || event == NULL || !plan->staged ||
+        btv_hci_frame_size(BTV_HCI_EVENT, event, bytes, 255, &expected) != BTV_HCI_COMPLETE ||
+        expected != bytes) return -1;
+    if (event[0] == 0x0fu)
+    {
+        if (bytes != 6) return -1;
+        if (read16(event + 4) != 0xfc09u) return 0;
+        return event[2] == 0 ? 0 : -1;
+    }
+    if (event[0] != 0x0eu) return 0;
+    if (bytes < 5) return -1;
+    if (read16(event + 3) != 0xfc09u) return 0;
+    if (bytes != 6 || event[5] != 0) return -1;
+    return btv_intel_sfi_ack(plan) ? 1 : -1;
+}
+
 static int fail(btv_hci_bootstrap *boot, unsigned int reason, uint8_t status)
 {
     boot->failed_stage = (uint8_t)boot->stage;

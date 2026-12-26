@@ -319,6 +319,118 @@ static void realtek_v2_checks(void)
     }
 }
 
+static void intel_sfi_checks(void)
+{
+    uint8_t image[964 + 256], command[260], type, type_again;
+    const uint8_t *data, *again;
+    size_t bytes, again_bytes, i, count, total;
+    btv_intel_sfi plan, untouched;
+    memset(image, 0, sizeof image);
+    image[10] = 1;
+    /* One 252-byte transport record with the boot parameter, then one
+     * four-byte record. Payload is treated as opaque by the planner. */
+    image[644] = 0x0e; image[645] = 0xfc; image[646] = 249;
+    image[647] = 0x78; image[648] = 0x56; image[649] = 0x34; image[650] = 0x12;
+    image[896] = 1; image[897] = 0xfc; image[898] = 1; image[899] = 0xaa;
+    memset(&plan, 0xa5, sizeof plan); untouched = plan;
+    CHECK("Intel image requires a recognised variant and engine",
+          !btv_intel_sfi_open(&plan,image,900,0x15,0) &&
+          !btv_intel_sfi_open(&plan,image,900,0x0b,1) &&
+          memcmp(&plan,&untouched,sizeof plan)==0);
+    CHECK("Intel image validates before any transfer",
+          btv_intel_sfi_open(&plan,image,900,0x0b,0) && plan.boot_param==0x12345678u);
+    CHECK("Intel cannot acknowledge before a fragment is staged", !btv_intel_sfi_ack(&plan));
+    memset(command,0xa5,sizeof command);
+    CHECK("Intel fragment rejects a short transport buffer",
+          btv_intel_sfi_command(&plan,command,131)==0 && command[0]==0xa5);
+    CHECK("Intel fragment is wrapped as a bulk HCI command without changing image bytes",
+          btv_intel_sfi_command(&plan,command,sizeof command)==132 &&
+          command[0]==9 && command[1]==0xfc && command[2]==129 && command[3]==0 &&
+          memcmp(command+4,image,128)==0);
+    {
+        static const uint8_t done[]={0x0e,4,1,9,0xfc,0};
+        static const uint8_t reject[]={0x0e,4,1,9,0xfc,1};
+        static const uint8_t other[]={0x0e,4,1,3,0x0c,0};
+        static const uint8_t status[]={0x0f,4,0,1,9,0xfc};
+        btv_intel_sfi copy=plan;
+        CHECK("Intel fragment stays staged on unrelated or intermediate responses",
+              btv_intel_sfi_ack_event(&copy,other,sizeof other)==0 &&
+              btv_intel_sfi_ack_event(&copy,status,sizeof status)==0 && copy.staged && copy.header_step==0);
+        CHECK("Intel fragment rejects controller errors without advancing",
+              btv_intel_sfi_ack_event(&copy,reject,sizeof reject)<0 && copy.staged && copy.header_step==0);
+        CHECK("Intel fragment rejects truncated acknowledgements",
+              btv_intel_sfi_ack_event(&copy,done,sizeof done-1)<0 && copy.staged);
+        CHECK("Intel fragment advances on its own successful bulk acknowledgement",
+              btv_intel_sfi_ack_event(&copy,done,sizeof done)==1 && !copy.staged && copy.header_step==1);
+    }
+    count=total=0;
+    while (btv_intel_sfi_next(&plan,&type,&data,&bytes)==1)
+    {
+        int good = btv_intel_sfi_next(&plan,&type_again,&again,&again_bytes)==1 &&
+                   type==type_again && data==again && bytes==again_bytes;
+        if (count < 5)
+        {
+            static const unsigned offsets[]={0,128,256,388,516};
+            static const unsigned types[]={0,3,3,2,2};
+            good = good && data==image+offsets[count] && bytes==128 && type==types[count];
+        }
+        else
+        {
+            size_t expected = count==5 ? 252 : 4;
+            good = good && type==1 && bytes==expected && data==image+644+total;
+            total += bytes;
+        }
+        if (!good || !btv_intel_sfi_ack(&plan)) break;
+        ++count;
+    }
+    CHECK("Intel header and aligned payload fragments are stable until acknowledged",
+          count==7 && total==256 && !btv_intel_sfi_ack(&plan));
+    plan=untouched;
+    CHECK("truncated Intel command is rejected without changing the plan",
+          !btv_intel_sfi_open(&plan,image,899,0x0b,0) && memcmp(&plan,&untouched,sizeof plan)==0);
+    image[10]=0;
+    CHECK("Intel image rejects a wrong header version", !btv_intel_sfi_open(&plan,image,900,0x0b,0));
+    image[10]=1; image[644]=1;
+    CHECK("Intel image requires a boot parameter record", !btv_intel_sfi_open(&plan,image,900,0x0b,0));
+    image[644]=0x0e; image[898]=2;
+    CHECK("Intel image rejects an unaligned command stream", !btv_intel_sfi_open(&plan,image,901,0x0b,0));
+    image[898]=1;
+
+    /* Newer images contain both headers. Select only the controller's
+     * matching header, but keep its command stream at the common offset. */
+    memmove(image+964,image+644,256);
+    memset(image+644,0,320); image[644]=6; image[654]=2;
+    CHECK("newer Intel image accepts its alternate engine",
+          btv_intel_sfi_open(&plan,image,sizeof image,0x17,1));
+    for (i=0;i<3;i++)
+    {
+        static const unsigned offsets[]={644,772,868};
+        static const unsigned lengths[]={128,96,96};
+        static const unsigned types[]={0,3,2};
+        if (btv_intel_sfi_next(&plan,&type,&data,&bytes)!=1 || data!=image+offsets[i] ||
+            bytes!=lengths[i] || type!=types[i] || !btv_intel_sfi_ack(&plan)) break;
+    }
+    CHECK("newer Intel engine uses the matching header fragments", i==3 &&
+          btv_intel_sfi_next(&plan,&type,&data,&bytes)==1 && type==1 && data==image+964);
+    image[654]=0;
+    CHECK("newer Intel image rejects a mismatched header", !btv_intel_sfi_open(&plan,image,sizeof image,0x17,1));
+
+    memset(image,0,sizeof image); image[10]=1;
+    image[644]=0x0e; image[645]=0xfc; image[646]=4;
+    image[651]=2; image[652]=0xfc; image[653]=251;
+    image[905]=3; image[906]=0xfc; image[907]=4;
+    CHECK("Intel planner accepts records that cross fragment boundaries",
+          btv_intel_sfi_open(&plan,image,912,0x0c,0));
+    for (i=0;i<5;i++)
+        if (btv_intel_sfi_next(&plan,&type,&data,&bytes)!=1 || !btv_intel_sfi_ack(&plan)) break;
+    CHECK("Intel planner combines and splits records on four-byte boundaries",
+          i==5 && btv_intel_sfi_next(&plan,&type,&data,&bytes)==1 && type==1 && bytes==252 &&
+          data==image+644 && btv_intel_sfi_ack(&plan) &&
+          btv_intel_sfi_next(&plan,&type,&data,&bytes)==1 && type==1 && bytes==16 &&
+          data==image+896 && btv_intel_sfi_ack(&plan) &&
+          btv_intel_sfi_next(&plan,&type,&data,&bytes)==0);
+}
+
 static void intel_bootstrap(void)
 {
     static const uint8_t operational[] = {0x0e,13,1,0x05,0xfc,0,0x37,0x0b,1,0x23,0,0,0,0,0};
@@ -694,6 +806,7 @@ int main(void)
     realtek_v2_checks();
     realtek_v2_bootstrap();
     intel_bootstrap();
+    intel_sfi_checks();
     realtek_fragments(252u, 1u);
     realtek_fragments(252u * 130u + 7u, 1u);
     realtek_fragments(128081u + 6u, 40u);
