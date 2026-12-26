@@ -1315,6 +1315,8 @@ int btv_ro5_boot(void)
                 r5.state = RB_VERSION_WAIT;
                 break;
             }
+            if (!hcd_valid(r5.patch, r5.patch_bytes))
+                return boot_fail("Broadcom patch is empty or truncated");
             if (!boot_command(BCM_OP_DOWNLOAD_MINI, NULL, 0))
                 return boot_fail("UART write (Download Minidriver)");
             r5.state = RB_MINI_WAIT;
@@ -1340,6 +1342,7 @@ int btv_ro5_boot(void)
     case RB_MINI_WAIT:
         if (r5.reply_ready)
         {
+            if (reply_status() != 0) return boot_fail("Download Minidriver refused");
             r5.since = now_ms();
             r5.state = RB_MINI_PAUSE;
         }
@@ -1356,6 +1359,7 @@ int btv_ro5_boot(void)
     case RB_RECORD_WAIT:
         if (r5.reply_ready)
         {
+            if (reply_status() != 0) return boot_fail("patch record refused");
             sent = send_record();
             if (sent < 0) return boot_fail("UART write (patch record)");
             if (sent == 0)
@@ -1384,6 +1388,7 @@ int btv_ro5_boot(void)
     case RB_RESET2_WAIT:
         if (r5.reply_ready)
         {
+            if (reply_status() != 0) return boot_fail("Reset after the patch refused");
             if (!boot_command(OP_READ_VERSION, NULL, 0))
                 return boot_fail("UART write (Read Local Version)");
             r5.state = RB_VERSION_WAIT;

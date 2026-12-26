@@ -1590,6 +1590,23 @@ int main(void)
         CHECK("oversize is dropped", feed(&p, big, sizeof big) == 0 && p.oversize == 1);
         CHECK("and the next one is found", feed(&p, reset_done, sizeof reset_done) == 1);
     }
+    /* The maximum ACL payload plus its header exceeds a 16-bit counter. */
+    {
+        unsigned int length;
+        for (length = 65532u; length <= 65535u; ++length)
+        {
+            uint8_t header[] = { 2, 1, 0x20, (uint8_t)length, (uint8_t)(length >> 8) };
+            unsigned int i, packets = 0;
+            h4_rx_init(&p);
+            packets += feed(&p, header, sizeof header);
+            for (i = 0; i < length; ++i)
+                packets += h4_rx_byte(&p, (uint8_t)i);
+            CHECK("maximum-length ACL is discarded without wrapping",
+                  packets == 0 && p.oversize == 1 && p.length == length + 4u);
+            CHECK("valid event after maximum ACL is still found",
+                  feed(&p, reset_done, sizeof reset_done) == 1 && p.type == H4_EVENT);
+        }
+    }
 
     n = h4_command(out, sizeof out, 0x0C03, NULL, 0);
     CHECK("Reset command", n == 4 && out[0] == 1 && out[1] == 3 && out[2] == 0x0C && out[3] == 0);
@@ -1615,6 +1632,23 @@ int main(void)
     CHECK("end of the file", !hcd_next(hcd, sizeof hcd, &at, &op, &pp, &pl));
     at = 0;
     CHECK("a record running past the end", !hcd_next(hcd, 5, &at, &op, &pp, &pl));
+    CHECK("complete HCD patch accepted", hcd_valid(hcd, sizeof hcd));
+    CHECK("empty HCD patch rejected", !hcd_valid(hcd, 0) && !hcd_valid(NULL, sizeof hcd));
+    CHECK("partial HCD record rejected", !hcd_valid(hcd, sizeof hcd - 1));
+    CHECK("partial HCD header rejected", !hcd_valid(hcd, 7));
+    at = (size_t)-1;
+    CHECK("out-of-range HCD offset rejected without overflow",
+          !hcd_next(hcd, sizeof hcd, &at, &op, &pp, &pl));
+    {
+        size_t bytes = 0;
+        uint8_t *local_patch = read_fixture("BCM4345C5", &bytes);
+        if (local_patch != NULL)
+        {
+            CHECK("locally supplied Pinebook patch has complete records",
+                  hcd_valid(local_patch, bytes));
+            free(local_patch);
+        }
+    }
     usb_checks();
     bcm_usb_checks();
     bcm_firmware_checks();

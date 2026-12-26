@@ -59,10 +59,19 @@ cp "desktop/modules/SharedULib,ffa" "$app/!BTSetup/Modules/SharedULib,ffa"
 python3 desktop/mksprites.py "$app"
 rm -f "$app/!Bluetooth/LoadUSB,feb"
 cp 'desktop/!Help,fff' "$app/!Bluetooth/!Help,fff"
-# Realtek controller patches (RTL8761B: TP-Link UB4A, UB500), sent by the
-# module at every start-up; redistributable unmodified, with their licence.
+# Only package the redistributable firmware listed in the manifest. The
+# source directory may also contain locally supplied, non-redistributable
+# firmware, which must never be picked up by a directory-wide copy.
 rm -rf "$app/!Bluetooth/Firmware"
-cp -r desktop/firmware "$app/!Bluetooth/Firmware"
+mkdir -p "$app/!Bluetooth/Firmware"
+while IFS= read -r leaf || [ -n "$leaf" ]
+do
+    case "$leaf" in
+        ''|'#'*) continue ;;
+        */*|.|..) echo "Invalid firmware manifest entry: $leaf" >&2; exit 1 ;;
+    esac
+    cp "desktop/firmware/$leaf" "$app/!Bluetooth/Firmware/$leaf"
+done < scripts/firmware-manifest.txt
 cp 'desktop/appfiles/Bluetooth/!Run,feb' 'desktop/appfiles/Bluetooth/!Boot,feb' "$app/!Bluetooth/"
 cp 'desktop/appfiles/Bluetooth/BTReport,feb' 'desktop/appfiles/Bluetooth/ReportProg,fd1' "$app/!Bluetooth/"
 cp 'desktop/appfiles/BTSetup/!Run,feb' 'desktop/appfiles/BTSetup/!Boot,feb' "$app/!BTSetup/"

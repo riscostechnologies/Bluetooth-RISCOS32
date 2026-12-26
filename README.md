@@ -1,7 +1,7 @@
 # Bluetooth for RISC OS (32-bit)
 
 A Bluetooth host stack for 32-bit RISC OS 5 that works through a USB
-Bluetooth adapter or supported built-in radios. Version 1.30 (development).
+Bluetooth adapter or supported built-in radios. Version 1.32 (development).
 
 - **Audio:** plays the computer's sound through Bluetooth speakers and
   headphones (A2DP, SBC).
@@ -248,6 +248,9 @@ sh scripts/build-package.sh                   # the installer zip -> build/packa
 For isolated staging, set `BLUETOOTH_DESKTOP_DIR` for both desktop and package
 builds, and set `BLUETOOTH_PACKAGE_DIR` for the package build. The experimental
 USBDriver has a separate build procedure in `docs/NATIVE-USB-BACKEND.md`.
+The desktop build copies only the redistributable firmware listed in
+`scripts/firmware-manifest.txt`; update that list when adding a redistributable
+file. Locally supplied firmware is not included automatically.
 
 The test run should report 0 failures in every suite.
 

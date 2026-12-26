@@ -22,6 +22,18 @@ run sbc "-x c $T/sbc.c" sbc_encoder
 run uart "-x c $T/uart.c" btuartcalc usb_transport usb_service usb_stream_path rtl_firmware hci_bootstrap hci_frame hci_version
 run mtk-start "-x c $T/mtk_start.c" hci_bootstrap hci_frame hci_version
 
+# Exercise the actual Pi firmware startup cases without touching registers.
+python3 - "$B" "$O/ro5_boot_cases.h" <<'PYTEST'
+from pathlib import Path
+import sys
+source = (Path(sys.argv[1]) / 'port/c/ro5_bridge').read_text()
+start = source.index('    case RB_RESET_WAIT:')
+end = source.index('    case RB_VERSION_WAIT:', start)
+Path(sys.argv[2]).write_text(source[start:end])
+PYTEST
+gcc $CF -I"$O" -x c "$T/ro5_boot.c" $(src btuartcalc) -x c "$T/check.c" -o "$O/ro5-boot"
+"$O/ro5-boot"
+
 # Compile the actual discovery/selection functions with fake service records.
 # Their surrounding platform calls use ARM SWIs and cannot run on the host.
 python3 - "$B" "$O/selection.c" <<'PYTEST'

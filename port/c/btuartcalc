@@ -53,7 +53,7 @@ int h4_rx_byte(struct h4_rx *p, uint8_t byte)
         p->buf[p->have++] = byte;
         if (--p->need != 0) return 0;
         p->need = payload_bytes(p);
-        p->length = (uint16_t)(p->have + p->need);
+        p->length = p->have + p->need;
         if (p->length > H4_MAX_PACKET) p->oversize++;
         if (p->need == 0)
         {
@@ -123,11 +123,23 @@ int hcd_next(const uint8_t *file, size_t length, size_t *at,
              uint16_t *opcode, const uint8_t **params, uint8_t *plen)
 {
     size_t i = *at;
-    if (i + 3 > length) return 0;
+    if (i > length || length - i < 3u) return 0;
     *opcode = (uint16_t)(file[i] | file[i + 1] << 8);
     *plen = file[i + 2];
-    if (i + 3 + *plen > length) return 0;
+    if ((size_t)*plen > length - i - 3u) return 0;
     *params = file + i + 3;
     *at = i + 3 + *plen;
+    return 1;
+}
+
+int hcd_valid(const uint8_t *file, size_t length)
+{
+    size_t at = 0;
+    uint16_t opcode;
+    const uint8_t *params;
+    uint8_t plen;
+    if (file == NULL || length == 0) return 0;
+    while (at < length)
+        if (!hcd_next(file, length, &at, &opcode, &params, &plen)) return 0;
     return 1;
 }

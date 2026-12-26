@@ -1,5 +1,17 @@
 # BluetoothVoice changes
 
+## Development build 1.32 (26 Dec 2026)
+
+* Fix UART packet-length overflow when receiving an oversized ACL packet;
+  discard the packet and resume parsing at its boundary.
+* Validate the full HCD file before sending firmware records to Pinebook Pro
+  or Raspberry Pi built-in radios. Empty and truncated files now fail with a
+  diagnostic. The Pi loader also stops when a firmware command is refused.
+* Build installers from a firmware manifest so locally supplied firmware is
+  not accidentally included in a distributable package.
+* Host tests exercise maximum-length H4 packets, malformed HCD files and the
+  Pi startup failure and success paths. Hardware testing remains outstanding.
+
 ## Development build 1.31 (26 Dec 2026)
 
 * Recognise four documented BCM20702A1 vendor-class USB identities. Each can

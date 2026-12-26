@@ -482,6 +482,8 @@ int btv_uart_boot(void)
         u.patch = btm_firmware_load("BCM4345C5", &u.patch_bytes);
         if (u.patch == NULL)
             return boot_fail("BCM4345C5 (the Broadcom patch) is not in !Bluetooth.Firmware");
+        if (!hcd_valid(u.patch, u.patch_bytes))
+            return boot_fail("BCM4345C5 patch is empty or truncated");
         u.patch_at = 0;
         u.records = 0;
         u.state = B_REC_SEND;
