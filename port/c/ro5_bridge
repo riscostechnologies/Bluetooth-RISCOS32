@@ -51,7 +51,6 @@
 #include "host_bridge.h"
 #include "riscos_shim.h"
 #include "kernel.h"
-#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -223,83 +222,6 @@ static void note(const char *text)
     btv_host_bridge_note("ro5:", text);
 }
 
-/* This module is linked without the DDE C library.  Keep the diagnostics
- * local rather than pulling in sprintf; the bridge uses only these simple
- * integer and bounded-string forms. */
-static char *ro5_number(char *out, uint32_t value, unsigned int base,
-                        unsigned int width, int zero, int negative)
-{
-    static const char digits[] = "0123456789ABCDEF";
-    char backwards[16];
-    unsigned int used = 0;
-    do
-    {
-        backwards[used++] = digits[value % base];
-        value /= base;
-    } while (value != 0);
-    if (negative) backwards[used++] = '-';
-    while (used < width) { *out++ = zero ? '0' : ' '; --width; }
-    while (used != 0) *out++ = backwards[--used];
-    return out;
-}
-
-static int ro5_sprintf(char *out, const char *format, ...)
-{
-    char *start = out;
-    va_list args;
-    va_start(args, format);
-    while (*format != 0)
-    {
-        unsigned int width = 0, precision = 0;
-        int zero = 0, bounded = 0;
-        if (*format != '%') { *out++ = *format++; continue; }
-        ++format;
-        if (*format == '0') { zero = 1; ++format; }
-        while (*format >= '0' && *format <= '9')
-            width = width * 10u + (unsigned int)(*format++ - '0');
-        if (*format == '.')
-        {
-            ++format;
-            bounded = 1;
-            while (*format >= '0' && *format <= '9')
-                precision = precision * 10u + (unsigned int)(*format++ - '0');
-        }
-        switch (*format++)
-        {
-        case 'u':
-            out = ro5_number(out, va_arg(args, unsigned int), 10u, width, zero, 0);
-            break;
-        case 'd':
-            {
-                int value = va_arg(args, int);
-                uint32_t magnitude = value < 0 ? (uint32_t)(-(value + 1)) + 1u :
-                                                (uint32_t)value;
-                out = ro5_number(out, magnitude, 10u, width, zero, value < 0);
-            }
-            break;
-        case 'X':
-            out = ro5_number(out, va_arg(args, unsigned int), 16u, width, zero, 0);
-            break;
-        case 's':
-            {
-                const char *text = va_arg(args, const char *);
-                if (text == NULL) text = "(null)";
-                while (*text != 0 && (!bounded || precision-- != 0)) *out++ = *text++;
-            }
-            break;
-        case '%':
-            *out++ = '%';
-            break;
-        default:
-            *out++ = '?';
-            break;
-        }
-    }
-    *out = 0;
-    va_end(args);
-    return (int)(out - start);
-}
-
 /* riscos_shim is the module's one X-SWI veneer.  The DDE source used
  * _kernel_swi, which is not available in a -nostdlib GCCSDK module link. */
 static _kernel_oserror *ro5_swi(uint32_t number, _kernel_swi_regs *in,
@@ -360,7 +282,7 @@ static volatile uint8_t *map_page(uint32_t phys)
     e = ro5_swi(SWI_OS_Memory, &r, &r);
     if (e != NULL || r.r[3] == 0)
     {
-        ro5_sprintf(text, "map &%08X failed: %.40s", (unsigned)phys,
+        snprintf(text, sizeof text, "map &%08X failed: %.40s", (unsigned)phys,
                 e != NULL ? e->errmess : "no address");
         note(text);
         return NULL;
@@ -473,13 +395,13 @@ static int mbox_tag(uint32_t tag, uint32_t *values, uint32_t count)
         if (!mbox_exchange(want) || m[1] != 0x80000000u) continue;
         for (i = 0; i < count; ++i) values[i] = m[5 + i];
         if ((m[4] & 0x80000000u) != 0) return 1;
-        ro5_sprintf(text, "mailbox tag &%08X processed, tag bit clear: len &%08X, values &%08X &%08X",
+        snprintf(text, sizeof text, "mailbox tag &%08X processed, tag bit clear: len &%08X, values &%08X &%08X",
                 (unsigned)tag, (unsigned)m[4], (unsigned)m[5],
                 (unsigned)(count > 1 ? m[6] : 0u));
         note(text);
         return 2;
     }
-    ro5_sprintf(text, "mailbox tag &%08X: no reply (buffer phys &%08X, word &%08X, code &%08X)",
+    snprintf(text, sizeof text, "mailbox tag &%08X: no reply (buffer phys &%08X, word &%08X, code &%08X)",
             (unsigned)tag, (unsigned)r5.mbuf_phys, (unsigned)want, (unsigned)m[1]);
     note(text);
     return 0;
@@ -503,7 +425,7 @@ static void bt_on_report(const char *when)
     char text[96];
     v[0] = BT_ON_GPIO; v[1] = 0xFFu;
     r = mbox_tag(TAG_GET_GPIO_STATE, v, 2);
-    ro5_sprintf(text, "BT_ON %s: answer %d, status &%X, state &%X", when, r,
+    snprintf(text, sizeof text, "BT_ON %s: answer %d, status &%X, state &%X", when, r,
             (unsigned)v[0], (unsigned)v[1]);
     note(text);
 }
@@ -546,11 +468,11 @@ static uint32_t uart_clock(void)
     v[0] = CLOCK_UART; v[1] = 0;
     if (mbox_tag(TAG_GET_CLOCK_RATE, v, 2) != 0 && v[1] >= 1000000u && v[1] <= 200000000u)
     {
-        ro5_sprintf(text, "UART clock %u Hz (firmware)", (unsigned)v[1]);
+        snprintf(text, sizeof text, "UART clock %u Hz (firmware)", (unsigned)v[1]);
         note(text);
         return v[1];
     }
-    ro5_sprintf(text, "UART clock not read (got %u): assuming %u Hz",
+    snprintf(text, sizeof text, "UART clock not read (got %u): assuming %u Hz",
             (unsigned)v[1], (unsigned)UART_CLOCK);
     note(text);
     return UART_CLOCK;
@@ -625,7 +547,7 @@ static int uart_go_fast(uint32_t baud)
     got = r5.clock_changed ? FAST_CLOCK : set_uart_clock(FAST_CLOCK);
     if (got < 16u * baud)
     {
-        ro5_sprintf(text, "UART clock not raised (got %u Hz): staying at %u baud",
+        snprintf(text, sizeof text, "UART clock not raised (got %u Hz): staying at %u baud",
                 (unsigned)got, (unsigned)LINK_BAUD);
         note(text);
         return 0;
@@ -633,7 +555,7 @@ static int uart_go_fast(uint32_t baud)
     r5.clock_changed = 1;
     pl011_set_baud(got, baud);
     r5.link_baud = baud;
-    ro5_sprintf(text, "UART clock %u Hz, link now %u baud", (unsigned)got, (unsigned)baud);
+    snprintf(text, sizeof text, "UART clock %u Hz, link now %u baud", (unsigned)got, (unsigned)baud);
     note(text);
     return 1;
 }
@@ -682,14 +604,14 @@ static uint32_t time_bytes(void)
 #define CHECK_GAP_CS 5u
 static int clock_check(uint32_t baud)
 {
-    char text[160];
+    char text[256];
     uint32_t got, t = 0, first = 0, tries, expect_cs, limit, t0;
     r5.clock_checked = 1;
     if (r5.clock_orig == 0) r5.clock_orig = uart_clock();
     got = set_uart_clock(FAST_CLOCK);
     if (got < 16u * baud)
     {
-        ro5_sprintf(text, "clock check: the firmware would not set the UART clock (got %u Hz)", (unsigned)got);
+        snprintf(text, sizeof text, "clock check: the firmware would not set the UART clock (got %u Hz)", (unsigned)got);
         note(text);
         return 0;
     }
@@ -711,7 +633,7 @@ static int clock_check(uint32_t baud)
     wr(r5.uart, U_CR, 0);
     /* the clock it really ran at: 10 bits a byte, 16 x divisor clocks a bit
      * (to the cs: a rough figure, but it tells 48 MHz from 3 or 5) */
-    ro5_sprintf(text, "clock check: %u bytes at %u baud took %u cs (expected about %u; first try %u cs, tries %u; clock about %u kHz): %s",
+    snprintf(text, sizeof text, "clock check: %u bytes at %u baud took %u cs (expected about %u; first try %u cs, tries %u; clock about %u kHz): %s",
             (unsigned)CHECK_BYTES, (unsigned)baud, (unsigned)t, (unsigned)expect_cs,
             (unsigned)first, (unsigned)(tries > CHECK_TRIES ? CHECK_TRIES : tries),
             t != 0 ? (unsigned)((CHECK_BYTES * 10u * (got / (16u * baud)) * 16u) / (t * 10u)) : 0u,
@@ -768,7 +690,7 @@ static void uart_setup(void)
     set_fsel(32, FSEL_ALT3);            /* TXD */
     set_fsel(33, FSEL_ALT3);            /* RXD */
     wr(r5.uart, U_CR, CR_UARTEN | CR_TXE | CR_RXE);
-    ro5_sprintf(text, "PL011 IBRD %u FBRD %u, no flow control until the radio is up",
+    snprintf(text, sizeof text, "PL011 IBRD %u FBRD %u, no flow control until the radio is up",
             (unsigned)ibrd, (unsigned)fbrd);
     note(text);
     r5.link_baud = LINK_BAUD;
@@ -1048,7 +970,7 @@ static void irq_start(void)
     r5.irq_on = 1;
     set_imsc(IM_RX | IM_RT);
     hal_call(HAL_IRQEnable, r5.irq_device);
-    ro5_sprintf(text, "receive interrupt on, HAL device %d", r5.irq_device);
+    snprintf(text, sizeof text, "receive interrupt on, HAL device %d", r5.irq_device);
     note(text);
 }
 
@@ -1187,7 +1109,7 @@ static void release_patch(void)
 static int boot_fail(const char *why)
 {
     char text[200];
-    ro5_sprintf(text, "start-up failed: %.100s (UART: %u bytes in, %u errors, %u overruns, flags &%03X)",
+    snprintf(text, sizeof text, "start-up failed: %.100s (UART: %u bytes in, %u errors, %u overruns, flags &%03X)",
             why, (unsigned)r5.rx_bytes, (unsigned)r5.rx_errors, (unsigned)r5.rx_overruns,
             r5.uart != NULL ? (unsigned)(rd(r5.uart, U_FR) & 0x1FFu) : 0u);
     note(text);
@@ -1280,14 +1202,14 @@ int btv_ro5_open(void)
         fw[0] = 0;
         if (mbox_tag(TAG_FIRMWARE_REV, fw, 1) != 0)
         {
-            ro5_sprintf(text, "VideoCore firmware revision &%08X", (unsigned)fw[0]);
+            snprintf(text, sizeof text, "VideoCore firmware revision &%08X", (unsigned)fw[0]);
             note(text);
         }
     }
     type = (v[0] >> 4) & 0xFFu;
     if ((v[0] & (1u << 23)) == 0 || (type != 0x11u && type != 0x13u && type != 0x14u))
     {
-        ro5_sprintf(text, "board revision &%06X is not a Pi 4, Pi 400 or CM4",
+        snprintf(text, sizeof text, "board revision &%06X is not a Pi 4, Pi 400 or CM4",
                 (unsigned)v[0]);
         note(text);
         return 0;
@@ -1307,7 +1229,7 @@ int btv_ro5_open(void)
         note("UART0 was the serial port (GPIO 14/15): taken for Bluetooth, given back when it stops");
     }
     note("ro5_bridge edition 18 (4 Nov: the clock timed until it really is 48 MHz; starts after the desktop; 60 ms settle)");
-    ro5_sprintf(text, "Pi board &%06X, UART0 on GPIO 30-33 at %u baud with RTS/CTS",
+    snprintf(text, sizeof text, "Pi board &%06X, UART0 on GPIO 30-33 at %u baud with RTS/CTS",
             (unsigned)r5.revision, (unsigned)LINK_BAUD);
     note(text);
 
@@ -1438,7 +1360,7 @@ int btv_ro5_boot(void)
             if (sent < 0) return boot_fail("UART write (patch record)");
             if (sent == 0)
             {
-                ro5_sprintf(text, "patch sent, %u records", (unsigned)r5.records);
+                snprintf(text, sizeof text, "patch sent, %u records", (unsigned)r5.records);
                 note(text);
                 release_patch();
                 r5.awaiting = 0;
@@ -1448,7 +1370,7 @@ int btv_ro5_boot(void)
         }
         else if (waited > REPLY_MS)
         {
-            ro5_sprintf(text, "no answer to patch record %u", (unsigned)r5.records);
+            snprintf(text, sizeof text, "no answer to patch record %u", (unsigned)r5.records);
             return boot_fail(text);
         }
         break;
@@ -1478,7 +1400,7 @@ int btv_ro5_boot(void)
             const uint8_t *p = r5.reply_ready ? reply_params(8) : NULL;
             if (p != NULL && reply_status() == 0)
             {
-                ro5_sprintf(text, "HCI version %u, LMP sub &%04X, manufacturer %u",
+                snprintf(text, sizeof text, "HCI version %u, LMP sub &%04X, manufacturer %u",
                         (unsigned)p[0], (unsigned)(p[6] | p[7] << 8),
                         (unsigned)(p[4] | p[5] << 8));
                 note(text);
@@ -1494,7 +1416,7 @@ int btv_ro5_boot(void)
             const uint8_t *p = r5.reply_ready ? reply_params(6) : NULL;
             if (p != NULL && reply_status() == 0)
             {
-                ro5_sprintf(text, "controller address %02X:%02X:%02X:%02X:%02X:%02X",
+                snprintf(text, sizeof text, "controller address %02X:%02X:%02X:%02X:%02X:%02X",
                         p[5], p[4], p[3], p[2], p[1], p[0]);
                 note(text);
             }
@@ -1511,7 +1433,7 @@ int btv_ro5_boot(void)
                     prm[2] = (uint8_t)baud; prm[3] = (uint8_t)(baud >> 8);
                     prm[4] = (uint8_t)(baud >> 16); prm[5] = (uint8_t)(baud >> 24);
                     uart_flow_on();
-                    ro5_sprintf(text, "asking the controller for %u baud", (unsigned)baud);
+                    snprintf(text, sizeof text, "asking the controller for %u baud", (unsigned)baud);
                     note(text);
                     if (!boot_command(BCM_OP_UPDATE_BAUD, prm, 6))
                         return boot_fail("UART write (Update UART Baud Rate)");
@@ -1567,7 +1489,7 @@ int btv_ro5_boot(void)
     case RB_BAUD_CHECK:
         if (r5.reply_ready && reply_status() == 0)
         {
-            ro5_sprintf(text, "the controller answers at %u baud", (unsigned)r5.link_baud);
+            snprintf(text, sizeof text, "the controller answers at %u baud", (unsigned)r5.link_baud);
             note(text);
             boot_finish();
             return 1;
@@ -1717,8 +1639,8 @@ int btv_ro5_close(void)
         memset(r5.done, 0, sizeof r5.done);
         rx_reset();
         {
-            char t3[120];
-            ro5_sprintf(t3, "radio off, UART0 released (%u bytes in, %u out, %u interrupts, %u ring-full, %u overruns, %u send-busy)",
+            char t3[160];
+            snprintf(t3, sizeof t3, "radio off, UART0 released (%u bytes in, %u out, %u interrupts, %u ring-full, %u overruns, %u send-busy)",
                     (unsigned)r5.rx_bytes, (unsigned)r5.tx_bytes, (unsigned)r5.irq_count,
                     (unsigned)r5.irq_full, (unsigned)r5.rx_overruns, (unsigned)r5.tx_busy);
             note(t3);
