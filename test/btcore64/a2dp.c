@@ -902,6 +902,7 @@ static void speaker_ranges(void)
 	CHECK("SNR-only speaker connection starts", btc_connect(&core, PEER, 0, 0, BTC_PROFILE_A2DP));
 	for (i = 0; i < 500 && core.profiles->a2dp.state != BTP_A2DP_STREAMING; i++) pump(1);
 	CHECK("SNR-only speaker streams", core.profiles->a2dp.state == BTP_A2DP_STREAMING && (configured[1] & 3) == 2);
+	CHECK("SNR-only speaker receives audio frames", rate_over(1000) > 0);
 	sink_caps[1] = 0xff;
 
 	hid_reset(BTC_DEV_AUDIO_SINK);
