@@ -226,12 +226,76 @@ void btv_hci_bootstrap_start(btv_hci_bootstrap *boot, uint32_t now, int power_up
     boot->started = boot->changed = now;
 }
 
+int btv_hci_bcm_usb(uint16_t vendor, uint16_t product)
+{
+    return (vendor == 0x0bb4u && product == 0x0306u) ||
+           (vendor == 0x0a5cu && product == 0x6410u);
+}
+
+int btv_hci_bootstrap_bcm_probe(btv_hci_bootstrap *boot)
+{
+    if (boot == NULL || boot->stage != BTV_BOOT_RESET || boot->awaiting ||
+        boot->vendor != BTV_VENDOR_NONE) return 0;
+    boot->vendor = BTV_VENDOR_BCM_RESET;
+    boot->bcm_attempted = 1;
+    return 1;
+}
+
+int btv_hci_bootstrap_bcm_image(btv_hci_bootstrap *boot, const uint8_t *image,
+                                size_t bytes)
+{
+    size_t at = 0;
+    unsigned int records = 0;
+    int ended = 0;
+    if (boot == NULL || boot->vendor != BTV_VENDOR_BCM_NEED_IMAGE ||
+        boot->awaiting || image == NULL || bytes == 0 || bytes > UINT32_MAX)
+        return 0;
+    /* Validate all HCD records before the controller enters download mode.
+     * For this image only Write RAM and the final Launch RAM are expected. */
+    while (at < bytes)
+    {
+        size_t length;
+        uint16_t opcode;
+        if (bytes - at < 3u) return 0;
+        opcode = read16(image + at);
+        length = 3u + image[at + 2];
+        if (length > bytes - at || image[at + 2] < 4u || ended) return 0;
+        if (opcode == 0xfc4eu)
+        {
+            if (length != 7u || at + length != bytes || records == 0) return 0;
+            ended = 1;
+        }
+        else if (opcode != 0xfc4cu) return 0;
+        ++records;
+        at += length;
+    }
+    if (!ended) return 0;
+    boot->patch = image;
+    boot->patch_bytes = (uint32_t)bytes;
+    boot->patch_sent = 0;
+    boot->vendor = BTV_VENDOR_BCM_MINI;
+    return 1;
+}
+
 void btv_hci_bootstrap_tick(btv_hci_bootstrap *boot, uint32_t now)
 {
+    /* The minidriver and final patch each need time to start. */
+    if (boot->vendor == BTV_VENDOR_BCM_PAUSE && (uint32_t)(now - boot->changed) >= 50u)
+    {
+        boot->vendor = BTV_VENDOR_BCM_DOWNLOAD;
+        boot->changed = now;
+    }
+    if (boot->vendor == BTV_VENDOR_BCM_SETTLE && (uint32_t)(now - boot->changed) >= 250u)
+    {
+        boot->vendor = BTV_VENDOR_NONE;
+        boot->patch = NULL;
+        boot->patch_bytes = 0;
+        boot->changed = now;
+    }
     /* Intel images can require thousands of acknowledged transfers. Keep
      * the five-second inactivity limit, but allow more time overall. */
     uint32_t total_limit = (boot->vendor == BTV_VENDOR_INTEL_TRANSFER || boot->intel_attempted) ? 900000u :
-                           boot->patch_bytes != 0 ? 300000u : 30000u;
+                           (boot->patch_bytes != 0 || boot->bcm_attempted) ? 300000u : 30000u;
     if (boot->stage < BTV_BOOT_DISCOVERED &&
         ((uint32_t)(now - boot->changed) >= 5000u ||
          (uint32_t)(now - boot->started) >= total_limit))
@@ -693,8 +757,21 @@ static size_t vendor_command(const btv_hci_bootstrap *boot, uint8_t *output,
 {
     uint8_t chunk[1 + 252];
     uint32_t n;
-    if (boot->vendor == BTV_VENDOR_VERSION)
+    if (boot->vendor == BTV_VENDOR_VERSION || boot->vendor == BTV_VENDOR_BCM_VERSION)
         return btv_hci_command(output, capacity, 0x1001u, NULL, 0);
+    if (boot->vendor == BTV_VENDOR_BCM_RESET)
+        return btv_hci_command(output, capacity, 0x0c03u, NULL, 0);
+    if (boot->vendor == BTV_VENDOR_BCM_MINI)
+        return btv_hci_command(output, capacity, 0xfc2eu, NULL, 0);
+    if (boot->vendor == BTV_VENDOR_BCM_DOWNLOAD)
+    {
+        size_t n;
+        if (boot->patch == NULL || boot->patch_sent >= boot->patch_bytes) return 0;
+        n = 3u + boot->patch[boot->patch_sent + 2u];
+        if (capacity < n || output == NULL) return 0;
+        memcpy(output, boot->patch + boot->patch_sent, n);
+        return n;
+    }
     if (boot->vendor == BTV_VENDOR_INTEL_VERSION)
     {
         static const uint8_t parameter = 0xff;
@@ -733,7 +810,8 @@ size_t btv_hci_bootstrap_command(const btv_hci_bootstrap *boot, uint8_t *output,
         return 0;
     if (boot->vendor == BTV_VENDOR_NEED_PATCH || boot->vendor == BTV_VENDOR_INTEL_NEED_IMAGE ||
         boot->vendor == BTV_VENDOR_INTEL_NEED_CONFIG ||
-        boot->vendor == BTV_VENDOR_INTEL_TRANSFER) return 0;
+        boot->vendor == BTV_VENDOR_INTEL_TRANSFER || boot->vendor == BTV_VENDOR_BCM_NEED_IMAGE ||
+        boot->vendor == BTV_VENDOR_BCM_PAUSE || boot->vendor == BTV_VENDOR_BCM_SETTLE) return 0;
     if (boot->vendor != BTV_VENDOR_NONE)
         return vendor_command(boot, output, capacity);
     return btv_hci_command(output, capacity, opcodes[boot->stage],
@@ -758,7 +836,12 @@ static int vendor_event(btv_hci_bootstrap *boot, const uint8_t *packet,
                         size_t bytes, uint16_t opcode, uint8_t status,
                         uint32_t now)
 {
-    uint16_t expected = boot->vendor == BTV_VENDOR_VERSION ? 0x1001u :
+    uint16_t expected = (boot->vendor == BTV_VENDOR_VERSION ||
+                         boot->vendor == BTV_VENDOR_BCM_VERSION) ? 0x1001u :
+                        boot->vendor == BTV_VENDOR_BCM_RESET ? 0x0c03u :
+                        boot->vendor == BTV_VENDOR_BCM_MINI ? 0xfc2eu :
+                        boot->vendor == BTV_VENDOR_BCM_DOWNLOAD ?
+                            read16(boot->patch + boot->patch_sent) :
                         boot->vendor == BTV_VENDOR_INTEL_VERSION ? 0xfc05u :
                         boot->vendor == BTV_VENDOR_INTEL_PARAMS ? 0xfc0du :
                         boot->vendor == BTV_VENDOR_INTEL_CONFIG ? 0xfc8bu :
@@ -770,6 +853,26 @@ static int vendor_event(btv_hci_bootstrap *boot, const uint8_t *packet,
     boot->changed = now;
     switch (boot->vendor)
     {
+    case BTV_VENDOR_BCM_VERSION:
+        /* Never send this image to a controller that does not identify as
+         * Broadcom, even if it has the expected USB vendor/product pair. */
+        if (packet[0] != 0x0e || status != 0 || bytes != 14 || read16(packet + 10) != 0x000fu)
+            return fail(boot, status ? BTV_BOOT_CONTROLLER_ERROR : BTV_BOOT_FIRMWARE_ERROR, status);
+        boot->vendor = BTV_VENDOR_BCM_NEED_IMAGE;
+        return 1;
+    case BTV_VENDOR_BCM_RESET:
+    case BTV_VENDOR_BCM_MINI:
+    case BTV_VENDOR_BCM_DOWNLOAD:
+        if (status != 0) return fail(boot, BTV_BOOT_CONTROLLER_ERROR, status);
+        if (packet[0] != 0x0e || bytes != 6) return fail(boot, BTV_BOOT_BAD_EVENT, status);
+        if (boot->vendor == BTV_VENDOR_BCM_RESET) boot->vendor = BTV_VENDOR_BCM_VERSION;
+        else if (boot->vendor == BTV_VENDOR_BCM_MINI) boot->vendor = BTV_VENDOR_BCM_PAUSE;
+        else
+        {
+            boot->patch_sent += 3u + boot->patch[boot->patch_sent + 2u];
+            if (boot->patch_sent == boot->patch_bytes) boot->vendor = BTV_VENDOR_BCM_SETTLE;
+        }
+        return 1;
     case BTV_VENDOR_INTEL_VERSION:
         if (packet[0] != 0x0e || status != 0 || bytes < 6 ||
             !intel_version(boot, packet + 5, bytes - 5))

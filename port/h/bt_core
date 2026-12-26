@@ -263,6 +263,7 @@ typedef struct btc_core
     btv_intel_transfer intel_transfer;
     uint8_t intel_active, intel_image_owned, intel_output_kind;
     const uint8_t *intel_config_owned;
+    const uint8_t *bcm_image_owned;
     char intel_config_leaf[48];
     /* Transport tickets. */
     uint32_t command_ticket, acl_in_ticket;
@@ -377,6 +378,8 @@ extern int (*btc_vendor_requires_rom)(uint8_t hci_version,
                                        uint16_t lmp_subversion);
 /* True only for a selected, known Intel USB controller. */
 extern int (*btc_intel_usb_probe)(void);
+/* True only for the exact BCM20703 USB identities with the supplied image. */
+extern int (*btc_bcm_usb_probe)(void);
 /* Both hooks are required to enable Intel firmware download. The returned
  * image remains owned by the provider until release. */
 extern const uint8_t *(*btc_intel_firmware)(const char *leaf, uint32_t *bytes);

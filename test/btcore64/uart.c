@@ -882,6 +882,133 @@ static void usb_checks(void)
     CHECK("truncated descriptor rejected", btv_usb_select(config, sizeof config - 1, 0, &ep) == BTV_USB_INVALID);
 }
 
+static void bcm_usb_checks(void)
+{
+    static const uint8_t config[] = {
+        9,2,62,0,2,1,0,0x80,50,
+        9,4,0,0,3,0xff,1,1,0,
+        7,5,0x81,3,16,0,1, 7,5,0x82,2,64,0,0, 7,5,2,2,64,0,0,
+        9,4,1,0,2,0xff,1,1,0,
+        7,5,0x83,1,0,0,1, 7,5,3,1,0,0,1
+    };
+    uint8_t record[160]={0};
+    uint8_t *dev=record+32, *cfg=dev+18;
+    size_t bytes=32+18+sizeof config;
+    btv_usb_device result, untouched;
+    record[0]=(uint8_t)bytes; record[2]=32; memcpy(record+4,"USB23",6);
+    record[24]=1; record[25]=3; record[28]=BTV_USB_SPEED_FULL;
+    dev[0]=18; dev[1]=1; dev[4]=0xff; dev[5]=dev[6]=1;
+    dev[8]=0xb4; dev[9]=0x0b; dev[10]=0x06; dev[11]=0x03;
+    memcpy(cfg,config,sizeof config);
+    CHECK("known HTC BCM20703 vendor interface is accepted",
+          btv_usb_service_decode(record,bytes,0,&result)==BTV_USB_READY &&
+          result.endpoints.event_in==0x81 && result.endpoints.acl_in==0x82 &&
+          result.endpoints.sco_in==0x83 && result.endpoints.sco_out==3);
+    {
+        static const uint8_t active[] = {9,4,1,1,2,0xff,1,1,0,
+            7,5,0x83,1,9,0,1, 7,5,3,1,9,0,1};
+        memcpy(cfg+sizeof config,active,sizeof active);
+        bytes+=sizeof active; record[0]=(uint8_t)bytes; cfg[2]=(uint8_t)(sizeof config+sizeof active);
+        CHECK("known BCM vendor-class active voice alternate is selectable",
+              btv_usb_service_decode(record,bytes,1,&result)==BTV_USB_READY &&
+              result.endpoints.sco_in_packet==9 && result.endpoints.sco_out_packet==9);
+        bytes-=sizeof active; record[0]=(uint8_t)bytes; cfg[2]=sizeof config;
+    }
+    dev[8]=0x5c; dev[9]=0x0a; dev[10]=0x10; dev[11]=0x64;
+    CHECK("known Broadcom BCM20703 vendor interface is accepted",
+          btv_usb_service_decode(record,bytes,0,&result)==BTV_USB_READY);
+    dev[10]=0x11;
+    memset(&result,0xa5,sizeof result); untouched=result;
+    CHECK("unknown vendor-class device is not claimed",
+          btv_usb_service_decode(record,bytes,0,&result)==BTV_USB_UNSUPPORTED &&
+          memcmp(&result,&untouched,sizeof result)==0);
+    dev[10]=0x10; cfg[14]=0xfe;
+    CHECK("known identity with wrong interface class is rejected",
+          btv_usb_service_decode(record,bytes,0,&result)==BTV_USB_UNSUPPORTED);
+    cfg[14]=0xff; cfg[27]=0x81;
+    CHECK("known identity with duplicate endpoint is rejected",
+          btv_usb_service_decode(record,bytes,0,&result)==BTV_USB_INVALID);
+}
+
+static int bcm_complete(btv_hci_bootstrap *boot, uint32_t now, uint16_t opcode, uint8_t status)
+{
+    uint8_t event[] = {0x0e,4,1,0,0,0};
+    event[3]=(uint8_t)opcode; event[4]=(uint8_t)(opcode>>8); event[5]=status;
+    return btv_hci_bootstrap_event(boot,event,sizeof event,now);
+}
+
+static void bcm_firmware_checks(void)
+{
+    static const uint8_t version[] = {0x0e,12,1,1,0x10,0,9,1,0,9,15,0,1,0};
+    static const uint8_t tiny[] = {0x4c,0xfc,4,1,2,3,4, 0x4e,0xfc,4,0xff,0xff,0xff,0xff};
+    uint8_t command[260], broken[sizeof tiny], wrong[sizeof version];
+    btv_hci_bootstrap boot, copy;
+    uint8_t *image; size_t bytes=0, n, at=0; unsigned int records=0;
+    uint32_t now=100;
+    CHECK("exact BCM20703 USB identities match",
+          btv_hci_bcm_usb(0x0bb4,0x0306) && btv_hci_bcm_usb(0x0a5c,0x6410) &&
+          !btv_hci_bcm_usb(0x0bb4,0x0307) && !btv_hci_bcm_usb(0x0a5c,0x6411));
+    btv_hci_bootstrap_start(&boot,now,0);
+    CHECK("BCM startup begins with reset", btv_hci_bootstrap_bcm_probe(&boot) &&
+          btv_hci_bootstrap_command(&boot,command,sizeof command)==3 &&
+          command[0]==3 && command[1]==0x0c && btv_hci_bootstrap_sent(&boot,now) &&
+          bcm_complete(&boot,++now,0x0c03,0)==1);
+    CHECK("BCM checks its actual manufacturer", btv_hci_bootstrap_command(&boot,command,sizeof command)==3 &&
+          command[0]==1 && command[1]==0x10 && btv_hci_bootstrap_sent(&boot,now));
+    copy=boot; memcpy(wrong,version,sizeof wrong); wrong[10]=0x5d;
+    CHECK("wrong manufacturer stops before firmware", btv_hci_bootstrap_event(&copy,wrong,sizeof wrong,now+1)<0 &&
+          copy.error==BTV_BOOT_FIRMWARE_ERROR);
+    CHECK("Broadcom manufacturer permits image selection",
+          btv_hci_bootstrap_event(&boot,version,sizeof version,++now)==1 &&
+          boot.vendor==BTV_VENDOR_BCM_NEED_IMAGE);
+    copy=boot; memcpy(broken,tiny,sizeof tiny); broken[2]=0xff;
+    CHECK("truncated HCD record rejected before minidriver", !btv_hci_bootstrap_bcm_image(&copy,broken,sizeof broken) &&
+          copy.vendor==BTV_VENDOR_BCM_NEED_IMAGE);
+    memcpy(broken,tiny,sizeof tiny); broken[7]=0x4c;
+    CHECK("missing HCD launch rejected", !btv_hci_bootstrap_bcm_image(&copy,broken,sizeof broken));
+    memcpy(broken,tiny,sizeof tiny); broken[0]=0x03;
+    CHECK("unexpected HCD opcode rejected", !btv_hci_bootstrap_bcm_image(&copy,broken,sizeof broken));
+    CHECK("valid minimal image accepted", btv_hci_bootstrap_bcm_image(&copy,tiny,sizeof tiny));
+    CHECK("minidriver sent", btv_hci_bootstrap_command(&copy,command,sizeof command)==3 &&
+          command[0]==0x2e && command[1]==0xfc && btv_hci_bootstrap_sent(&copy,now) &&
+          bcm_complete(&copy,now+1,0xfc2e,0)==1);
+    btv_hci_bootstrap_tick(&copy,now+50);
+    CHECK("minidriver waits the complete 50 ms", copy.vendor==BTV_VENDOR_BCM_PAUSE &&
+          btv_hci_bootstrap_command(&copy,command,sizeof command)==0);
+    btv_hci_bootstrap_tick(&copy,now+51);
+    CHECK("firmware starts after 50 ms", copy.vendor==BTV_VENDOR_BCM_DOWNLOAD &&
+          btv_hci_bootstrap_command(&copy,command,sizeof command)==7 &&
+          memcmp(command,tiny,7)==0 && btv_hci_bootstrap_sent(&copy,now+51));
+    CHECK("a refused firmware record stops startup", bcm_complete(&copy,now+52,0xfc4c,1)<0 &&
+          copy.error==BTV_BOOT_CONTROLLER_ERROR);
+    image=read_fixture("bcm20703_hcd",&bytes);
+    CHECK("redistributable BCM20703 image is present", image!=NULL);
+    if (image==NULL) return;
+    CHECK("complete BCM20703 image validates", btv_hci_bootstrap_bcm_image(&boot,image,bytes));
+    n=btv_hci_bootstrap_command(&boot,command,sizeof command);
+    if (n!=3 || !btv_hci_bootstrap_sent(&boot,now) || bcm_complete(&boot,++now,0xfc2e,0)!=1)
+    { CHECK("full BCM minidriver handshake",0); free(image); return; }
+    now+=50; btv_hci_bootstrap_tick(&boot,now);
+    while (boot.vendor==BTV_VENDOR_BCM_DOWNLOAD && at<bytes)
+    {
+        uint16_t opcode; size_t expected;
+        n=btv_hci_bootstrap_command(&boot,command,sizeof command);
+        expected=3u+image[at+2]; opcode=(uint16_t)(image[at] | (image[at+1]<<8));
+        if (n!=expected || memcmp(command,image+at,n)!=0 ||
+            !btv_hci_bootstrap_sent(&boot,now) || bcm_complete(&boot,++now,opcode,0)!=1) break;
+        at+=n; ++records;
+    }
+    CHECK("all real HCD commands are sent byte-for-byte and acknowledged",
+          at==bytes && records==564 && boot.vendor==BTV_VENDOR_BCM_SETTLE);
+    btv_hci_bootstrap_tick(&boot,now+249);
+    CHECK("final firmware settle waits 250 ms", boot.vendor==BTV_VENDOR_BCM_SETTLE);
+    btv_hci_bootstrap_tick(&boot,now+250);
+    CHECK("BCM startup resumes normal reset", boot.vendor==BTV_VENDOR_NONE &&
+          boot.patch==NULL && btv_hci_bootstrap_command(&boot,command,sizeof command)==3 &&
+          command[0]==3 && command[1]==0x0c);
+    free(image);
+}
+
 static void composite_usb_checks(void)
 {
     /* An unrelated interface 0 precedes a Bluetooth IAD at interfaces 2/3. */
@@ -1041,6 +1168,8 @@ int main(void)
     at = 0;
     CHECK("a record running past the end", !hcd_next(hcd, 5, &at, &op, &pp, &pl));
     usb_checks();
+    bcm_usb_checks();
+    bcm_firmware_checks();
     composite_usb_checks();
     realtek_checks();
     realtek_v2_checks();

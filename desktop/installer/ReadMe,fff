@@ -17,6 +17,8 @@ What you need
   RTL8723B/D, RTL8821A/C and RTL8822B. These need hardware testing.
   Some Intel USB controllers have experimental firmware loading. This needs
   physical hardware testing and does not cover every Intel controller.
+  Experimental Broadcom BCM20703A1 USB firmware support covers IDs
+  0bb4:0306 and 0a5c:6410. Physical hardware testing is still needed.
   Pi 4, Pi 400 and CM4 machines can use their built-in Bluetooth radio.
   It needs the proprietary BCM4345C0 patch at
   !Bluetooth.Firmware.BCM4345C0; this installer does not include that file.

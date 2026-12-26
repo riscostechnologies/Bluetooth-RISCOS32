@@ -56,6 +56,14 @@ notices are retained in those files.
     TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
     SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
+## Cypress Bluetooth firmware (Cypress redistribution licence)
+
+`desktop/firmware/bcm20703_hcd` is the unmodified `brcm/BCM-0bb4-0306.hcd`
+from linux-firmware; upstream also names it for USB ID `0a5c:6410`. It is
+copyright Cypress Semiconductor Corporation and distributed under the terms
+of `desktop/firmware/Cypress`, which is included in the installed firmware
+folder. It is not covered by this project's `LICENSE`.
+
 ## Realtek Bluetooth firmware (Realtek redistribution licence)
 
 The firmware and config files named `rtl8761bu_*`, `rtl8761cu_*`, `rtl8761a_*`,

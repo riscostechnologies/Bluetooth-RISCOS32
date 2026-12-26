@@ -263,6 +263,13 @@ static int vendor_requires_rom(uint8_t hci_version, uint16_t hci_revision,
            (lmp_subversion == 0x8761u && hci_revision == 0x000eu);
 }
 
+static int bcm_usb_probe(void)
+{
+    btv_host_bridge_info info;
+    return btv_host_bridge_is_usb() && btv_host_bridge_inspect(&info) &&
+           btv_hci_bcm_usb(info.vendor, info.product);
+}
+
 static int intel_usb_probe(void)
 {
     btv_host_bridge_info info;
@@ -844,6 +851,7 @@ void btm_init(void *pw)
     btc_vendor_needs_security = vendor_needs_security;
     btc_vendor_requires_rom = vendor_requires_rom;
     btc_intel_usb_probe = intel_usb_probe;
+    btc_bcm_usb_probe = bcm_usb_probe;
     btc_intel_firmware = intel_firmware_load;
     btc_intel_firmware_release = btm_firmware_free;
     btc_vendor_release = release_vendor_patch;

@@ -1,7 +1,7 @@
 # Bluetooth for RISC OS (32-bit)
 
 A Bluetooth host stack for 32-bit RISC OS 5 that works through a USB
-Bluetooth adapter or supported built-in radios. Version 1.20 (development).
+Bluetooth adapter or supported built-in radios. Version 1.21 (development).
 
 - **Audio:** plays the computer's sound through Bluetooth speakers and
   headphones (A2DP, SBC).
@@ -26,7 +26,7 @@ Realtek USB chipsets is in `desktop/firmware` and is installed in
 
 | Machine | Controller | Requirements |
 |---|---|---|
-| RISC OS 5 machine with USB | CSR8510, RTL8761B, or another full-speed standard HCI USB adapter | A working DeviceFS USB stack with asynchronous control. Some chipsets need a separate firmware loader. |
+| RISC OS 5 machine with USB | CSR8510, RTL8761B, or another standard HCI USB adapter | A working DeviceFS USB stack with asynchronous control. Some chipsets need a separate firmware loader. |
 | Pinebook Pro | Built-in BCM4345C5 on RK3399 UART0 | A legally obtained `BCM4345C5` HCD patch in `!Bluetooth.Firmware`. |
 | Pi 4, Pi 400, CM4 | Built-in BCM4345C0 on PL011 UART0 | A legally obtained `BCM4345C0` HCD patch in `!Bluetooth.Firmware`. It is not included in the source or installer, and this new transport still needs hardware smoke testing. |
 | Titanium | Passed-through USB adapter | USBDriver 1.35 or later; `!Bluetooth` detects an insufficient driver and offers the bundled update. |
@@ -54,6 +54,14 @@ chipset firmware or all of its features are supported; some vendor-specific
 firmware loaders have not yet been added. If the first suitable USB adapter
 cannot be opened, the stack tries other suitable USB adapters, then an
 available built-in Pinebook Pro or Raspberry Pi radio.
+
+Experimental Broadcom BCM20703A1 USB firmware loading is included for USB
+IDs `0bb4:0306` and `0a5c:6410`, including their vendor-specific interface
+layout. The package includes the unmodified Cypress firmware and licence.
+The loader checks the USB identity and controller manufacturer, validates the
+image, and waits for each HCI command to complete. The complete download has
+been tested with a simulated controller; physical adapter and RISC OS hardware
+testing is still needed.
 
 Experimental Intel USB firmware loading is included for selected controller
 identities, including matches for 8260, 8265, 9560, 9260 and newer families.

@@ -55,6 +55,10 @@ static int fake_realtek;
 static int fake_realtek_v2;
 static int fake_realtek_cu;
 static int fake_rom_failure;
+static int fake_bcm, bcm_missing, bcm_reject_record, bcm_bad_data, bcm_usb_error;
+static unsigned int bcm_records;
+static size_t bcm_position, bcm_size;
+static const uint8_t *bcm_expected;
 static uint8_t fake_intel_image;
 static uint8_t fake_intel_variant=0x0b, fake_intel_hwrev=1, fake_intel_fwrev;
 static uint8_t fake_intel_cnvi0, fake_intel_cnvi1=4, fake_intel_cnvr0=0x10, fake_intel_cnvr1=4;
@@ -78,6 +82,7 @@ static unsigned int boot_reply(uint16_t opcode, uint8_t *e)
 	             e[10] = 0xd8; e[11] = 0x3f; e[12] = 0x5b; e[13] = 0x87; break;
 	case 0x1001: n = 14; e[6] = 9; e[7] = 0x7e; e[8] = 0x01; e[9] = 9;
 	             e[10] = 0x31; e[11] = 0x01; e[12] = 0x19; e[13] = 0x61;
+	             if (fake_bcm) { e[10] = 0x0f; e[11] = 0; }
 	             if (fake_realtek) { e[6] = 6; e[7] = 10; e[8] = 0;
 	                 e[10] = 0x5d; e[11] = 0; e[12] = 0x61; e[13] = 0x87; }
 	             if (fake_realtek_v2) { e[6] = 11; e[7] = 11; e[8] = 0;
@@ -85,6 +90,7 @@ static unsigned int boot_reply(uint16_t opcode, uint8_t *e)
 	             if (fake_realtek_cu) { e[6] = 13; e[7] = 14; e[8] = 0;
 	                 e[10] = 0x5d; e[11] = 0; e[12] = 0x61; e[13] = 0x87; }
 	             break;
+	case 0xfc4c: if (bcm_reject_record) e[5] = 1; break;
 	case 0xfc6d: if (fake_rom_failure) { n = 6; e[5] = 1; }
 	             else { n = 7; e[6] = 2; } break;
 	case 0xfc61: n = 8; e[6] = 7; e[7] = 0; break;
@@ -182,13 +188,19 @@ int btv_host_bridge_submit(unsigned int kind, const uint8_t *data,
 	*ticket = ++next_ticket;
 	ticket_kind[*ticket % TICKETS] = (uint8_t)kind;
 	if (kind == BTV_HOST_BRIDGE_COMMAND) {
+		if (fake_bcm && bytes >= 3 && data[1]==0xfc && (data[0]==0x4c || data[0]==0x4e)) {
+			if (!bcm_expected || bcm_position> bcm_size || bytes> bcm_size-bcm_position ||
+			    memcmp(data,bcm_expected+bcm_position,bytes)!=0) bcm_bad_data=1;
+			bcm_position+=bytes; ++bcm_records;
+		}
 		if (sent_count < SENT_MAX) {
 			memcpy(sent[sent_count].bytes, data, bytes);
 			sent[sent_count].length = bytes;
 			sent_count++;
 		}
-		if (fail_commands != 0) {
-			--fail_commands;
+		if (fail_commands != 0 || (bcm_usb_error && fake_bcm && bytes >= 3 &&
+		                           data[0]==0x4c && data[1]==0xfc)) {
+			if (fail_commands != 0) --fail_commands;
 			ticket_failed[*ticket % TICKETS] = 1;
 		} else {
 			ticket_failed[*ticket % TICKETS] = 0;
@@ -291,6 +303,7 @@ static char intel_test_leaf[48];
 static const uint8_t *intel_load(const char *leaf, uint32_t *bytes)
 {
 	snprintf(intel_test_leaf,sizeof intel_test_leaf,"%s",leaf); ++intel_test_loads;
+	if (bcm_missing && !strcmp(leaf,"bcm20703_hcd")) return NULL;
 	if (intel_test_use_real) {
 		char path[160]; FILE *f; long n; uint8_t *data;
 		snprintf(path,sizeof path,"../../desktop/firmware/%s,ffd",btv_hci_intel_firmware_alias(leaf));
@@ -300,6 +313,7 @@ static const uint8_t *intel_load(const char *leaf, uint32_t *bytes)
 			free(data); fclose(f); return NULL;
 		}
 		fclose(f); *bytes=(uint32_t)n;
+		if (!strcmp(leaf,"bcm20703_hcd")) { bcm_expected=data; bcm_size=(size_t)n; }
 		if (strstr(leaf,"_sfi")!=NULL) fake_intel_expected=*bytes-(fake_intel_modern?964u:644u);
 		return data;
 	}
@@ -1811,6 +1825,59 @@ static void adapter_identification(void)
 	full_controller = 0;
 }
 
+static void broadcom_startup(void)
+{
+    unsigned int i;
+    printf("BCM20703 USB firmware startup\n");
+    btc_bcm_usb_probe=intel_selected;
+    btc_intel_firmware=intel_load;
+    btc_intel_firmware_release=intel_free;
+    intel_test_use_real=1; intel_test_loads=intel_test_releases=0;
+    fake_bcm=1; full_controller=1; bcm_missing=bcm_reject_record=bcm_bad_data=0;
+    bcm_expected=NULL; bcm_position=bcm_size=bcm_records=0;
+    adapter_hci_note[0]=adapter_revision_note[0]=0;
+    sent_count=queue_head=queue_tail=0;
+    CHECK("BCM20703 USB core startup begins", btc_start(&core,(struct btc_profiles *)profiles_storage,&completion,clock_ms));
+    for(i=0;i<3000 && core.state!=BTC_READY && core.state!=BTC_FAILED;++i) pump(1);
+    CHECK("BCM20703 real firmware reaches Ready and is released",
+          core.state==BTC_READY && bcm_records==564 && bcm_position==bcm_size && !bcm_bad_data &&
+          intel_test_loads==1 && intel_test_releases==1 && core.bcm_image_owned==NULL &&
+          strcmp(intel_test_leaf,"bcm20703_hcd")==0);
+    CHECK("BCM20703 performs reset, version and minidriver first",
+          sent_count>=3 && opcode_of(0)==0x0c03 && opcode_of(1)==0x1001 && opcode_of(2)==0xfc2e);
+    CHECK("BCM20703 report records the queried manufacturer",
+          strstr(adapter_hci_note,"0009000f")!=NULL);
+    btc_stop(&core); for(i=0;i<10 && core.state!=BTC_OFF;++i) pump(1);
+    bcm_missing=1; bcm_position=bcm_size=bcm_records=0; bcm_expected=NULL;
+    sent_count=queue_head=queue_tail=0;
+    CHECK("BCM20703 starts with absent image", btc_start(&core,(struct btc_profiles *)profiles_storage,&completion,clock_ms));
+    for(i=0;i<100 && core.state!=BTC_READY && core.state!=BTC_FAILED;++i) pump(1);
+    CHECK("missing BCM image fails without entering minidriver",
+          core.state==BTC_FAILED && core.error==(0x0400u | BTV_BOOT_FIRMWARE_ERROR) &&
+          sent_count==2 && opcode_of(0)==0x0c03 && opcode_of(1)==0x1001 && bcm_records==0);
+    for(i=0;i<10 && core.state!=BTC_OFF;++i) pump(1);
+    bcm_missing=0; bcm_reject_record=1; bcm_bad_data=0; bcm_position=bcm_size=bcm_records=0; bcm_expected=NULL;
+    sent_count=queue_head=queue_tail=0;
+    CHECK("BCM20703 starts before controller rejection", btc_start(&core,(struct btc_profiles *)profiles_storage,&completion,clock_ms));
+    for(i=0;i<100 && core.state!=BTC_READY && core.state!=BTC_FAILED;++i) pump(1);
+    CHECK("refused BCM firmware record fails without resend",
+          core.state==BTC_FAILED && core.error==(0x0400u | BTV_BOOT_CONTROLLER_ERROR) && bcm_records==1);
+    for(i=0;i<10 && core.state!=BTC_OFF;++i) pump(1);
+    CHECK("refused BCM image is released on stop", core.state==BTC_OFF && intel_test_releases==2);
+    bcm_reject_record=0; bcm_usb_error=1; bcm_bad_data=0; bcm_position=bcm_size=bcm_records=0; bcm_expected=NULL;
+    sent_count=queue_head=queue_tail=0;
+    CHECK("BCM20703 starts before a USB transfer failure", btc_start(&core,(struct btc_profiles *)profiles_storage,&completion,clock_ms));
+    for(i=0;i<100 && core.state!=BTC_READY && core.state!=BTC_FAILED;++i) pump(1);
+    CHECK("failed BCM control transfer stops without retry", core.state==BTC_FAILED &&
+          core.error==0x0102u && bcm_records==1);
+    for(i=0;i<10 && core.state!=BTC_OFF;++i) pump(1);
+    CHECK("BCM image released after USB failure", core.state==BTC_OFF && intel_test_releases==3);
+    bcm_usb_error=0;
+    btc_bcm_usb_probe=NULL; btc_intel_firmware=NULL; btc_intel_firmware_release=NULL;
+    fake_bcm=full_controller=bcm_reject_record=intel_test_use_real=0;
+    bcm_expected=NULL;
+}
+
 /* The desktop must not wait for the controller: btc_start returns at once,
  * the core stays Starting (and sends nothing) while the transport brings
  * the controller up in the background, then the HCI bring-up follows. */
@@ -2003,6 +2070,7 @@ int main(void)
 {
 	bringup();
 	adapter_identification();
+	broadcom_startup();
 	background_start();
 	collisions();
 	discoverable();

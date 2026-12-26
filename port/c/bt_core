@@ -2264,6 +2264,7 @@ const uint8_t *(*btc_vendor_patch)(uint8_t, uint16_t, uint16_t, uint8_t, uint8_t
 int (*btc_vendor_needs_security)(uint8_t, uint16_t, uint16_t);
 int (*btc_vendor_requires_rom)(uint8_t, uint16_t, uint16_t);
 int (*btc_intel_usb_probe)(void);
+int (*btc_bcm_usb_probe)(void);
 const uint8_t *(*btc_intel_firmware)(const char *, uint32_t *);
 void (*btc_intel_firmware_release)(const uint8_t *);
 void (*btc_vendor_release)(void);
@@ -2277,6 +2278,9 @@ static void intel_release(btc_core *core)
     if (core->intel_config_owned != NULL && btc_intel_firmware_release != NULL)
         btc_intel_firmware_release(core->intel_config_owned);
     core->intel_config_owned = NULL;
+    if (core->bcm_image_owned != NULL && btc_intel_firmware_release != NULL)
+        btc_intel_firmware_release(core->bcm_image_owned);
+    core->bcm_image_owned = NULL;
 }
 
 static void intel_pump(btc_core *core)
@@ -2332,6 +2336,26 @@ static void boot_pump(btc_core *core)
         if (btc_vendor_release != 0) btc_vendor_release();
         fail(core, 0x0400u | core->boot.error);
         return;
+    }
+    if (core->bcm_image_owned != NULL && core->boot.vendor == BTV_VENDOR_NONE)
+    {
+        btc_intel_firmware_release(core->bcm_image_owned);
+        core->bcm_image_owned = NULL;
+    }
+    if (core->boot.vendor == BTV_VENDOR_BCM_NEED_IMAGE)
+    {
+        uint32_t image_bytes = 0;
+        const uint8_t *image = btc_intel_firmware != NULL && btc_intel_firmware_release != NULL ?
+            btc_intel_firmware("bcm20703_hcd", &image_bytes) : NULL;
+        if (image == NULL || !btv_hci_bootstrap_bcm_image(&core->boot, image, image_bytes))
+        {
+            if (image != NULL) btc_intel_firmware_release(image);
+            btc_note("BCM20703 firmware missing or invalid", 0);
+            fail(core, 0x0400u | BTV_BOOT_FIRMWARE_ERROR);
+            return;
+        }
+        core->bcm_image_owned = image;
+        btc_note("BCM20703 firmware bytes", image_bytes);
     }
     if (core->intel_config_owned != NULL && core->boot.vendor != BTV_VENDOR_INTEL_CONFIG)
     {
@@ -2487,7 +2511,9 @@ static void transport_up(btc_core *core)
     btv_hci_bootstrap_skip_extended(&core->boot);
     /* With a patch provider (the module), ask whose chip it is first, so a
      * Realtek one can be sent its patch before Reset. */
-    if (btc_intel_usb_probe != 0 && btc_intel_usb_probe())
+    if (btc_bcm_usb_probe != 0 && btc_bcm_usb_probe())
+        (void)btv_hci_bootstrap_bcm_probe(&core->boot);
+    else if (btc_intel_usb_probe != 0 && btc_intel_usb_probe())
     {
         if (btc_intel_firmware != 0 && btc_intel_firmware_release != 0)
             btv_hci_bootstrap_intel_enable_download(&core->boot);
@@ -2661,7 +2687,8 @@ static void poll_transport(btc_core *core)
                                   c->data[4] == 0xfc;
                 int boot_result;
                 btc_note("boot event code|len", c->data[0] << 8 | c->bytes);
-                if (core->boot.vendor == BTV_VENDOR_VERSION && core->boot.awaiting)
+                if ((core->boot.vendor == BTV_VENDOR_VERSION ||
+                     core->boot.vendor == BTV_VENDOR_BCM_VERSION) && core->boot.awaiting)
                 {
                     btv_hci_version version;
                     /* Keep the controller identity even if its firmware or

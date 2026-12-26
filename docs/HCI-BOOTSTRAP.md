@@ -50,6 +50,22 @@ the whole sequence a thirty-second deadline. Repeated unrelated events cannot
 extend those deadlines. Successful stage completion or command submission
 updates the stage clock; the overall clock remains fixed.
 
+## BCM20703 USB patch loading
+
+For USB identities `0bb4:0306` and `0a5c:6410`, the owner opts in to the
+experimental BCM20703 sequence. It resets the controller, checks its Broadcom
+manufacturer identity, and obtains the included HCD image. The entire image
+must contain bounded Write RAM records followed by one Launch RAM record before
+the minidriver command is sent. Each record waits for a successful matching
+Command Complete; an error or uncertain USB transfer stops the download. The
+sequence waits 50 ms after the minidriver and 250 ms after the final record,
+then resumes standard initialization. Image ownership is released after
+completion or shutdown. The complete supplied image and failure paths have
+host simulations; physical hardware remains unverified.
+
+The HCD command framing and timing follow the published
+[LM Technologies firmware patch guide](https://wiki.lm-technologies.com/firmware-patch-guide-lm506/).
+
 ## Returned information
 
 Snapshot publishes copied information only after every required response has

@@ -37,7 +37,7 @@ typedef struct btv_hci_bootstrap
     uint8_t security_id, security_checked, rom_known, rom_status;
     uint8_t intel_variant, intel_image, intel_hw_revision, intel_fw_revision;
     uint8_t intel_download_enabled, intel_tlv, intel_fields, intel_engine, intel_limited;
-    uint8_t intel_attempted;
+    uint8_t intel_attempted, bcm_attempted;
     uint16_t intel_device_revision;
     uint32_t intel_cnvi_top, intel_cnvr_top;
     const uint8_t *intel_config;
@@ -60,8 +60,20 @@ enum btv_boot_vendor
     BTV_VENDOR_INTEL_NEED_IMAGE, /* owner must supply the selected SFI */
     BTV_VENDOR_INTEL_TRANSFER, /* owner is transferring SFI through bulk USB */
     BTV_VENDOR_INTEL_NEED_CONFIG, /* optional board configuration */
-    BTV_VENDOR_INTEL_CONFIG /* send one validated DDC record per command */
+    BTV_VENDOR_INTEL_CONFIG, /* send one validated DDC record per command */
+    BTV_VENDOR_BCM_VERSION, BTV_VENDOR_BCM_NEED_IMAGE,
+    BTV_VENDOR_BCM_RESET, BTV_VENDOR_BCM_MINI, BTV_VENDOR_BCM_PAUSE,
+    BTV_VENDOR_BCM_DOWNLOAD, BTV_VENDOR_BCM_SETTLE
 };
+
+/* Exact BCM20703 USB identities backed by the supplied HCD image. */
+int btv_hci_bcm_usb(uint16_t vendor, uint16_t product);
+int btv_hci_bootstrap_bcm_probe(btv_hci_bootstrap *boot);
+/* The whole image is checked before any patch command; it must remain alive
+ * until the BCM stages finish. Returns zero without changing the bootstrap
+ * if the image is missing, malformed, or not the expected command format. */
+int btv_hci_bootstrap_bcm_image(btv_hci_bootstrap *boot, const uint8_t *image,
+                                size_t bytes);
 
 /* Match only USB identities whose Intel version query is known. */
 int btv_hci_intel_usb(uint16_t vendor, uint16_t product);

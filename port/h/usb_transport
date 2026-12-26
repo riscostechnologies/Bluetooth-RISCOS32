@@ -42,6 +42,11 @@ enum btv_usb_result
  * On failure output is unchanged. No input pointer is retained. */
 int btv_usb_select(const uint8_t *configuration, size_t bytes,
                     uint8_t alternate, btv_usb_endpoints *output);
+/* Used only after checking a known device identity in the service record. */
+#define BTV_USB_QUIRK_BCM_VENDOR_CLASS 1u
+int btv_usb_select_quirks(const uint8_t *configuration, size_t bytes,
+                           uint8_t alternate, unsigned int quirks,
+                           btv_usb_endpoints *output);
 /* DeviceFS USB request words for an HCI command, with the proper recipient. */
 int btv_usb_command_setup(const btv_usb_endpoints *ep, uint32_t length,
                           uint32_t *r3, uint32_t *r4);

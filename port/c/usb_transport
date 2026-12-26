@@ -26,8 +26,9 @@ static uint16_t read16(const uint8_t *data)
 }
 
 /* Select only a complete, unambiguous layout; never partially publish it. */
-int btv_usb_select(const uint8_t *configuration, size_t bytes,
-                    uint8_t alternate, btv_usb_endpoints *output)
+int btv_usb_select_quirks(const uint8_t *configuration, size_t bytes,
+                           uint8_t alternate, unsigned int quirks,
+                           btv_usb_endpoints *output)
 {
     btv_usb_endpoints found;
     size_t total, offset, length;
@@ -35,7 +36,8 @@ int btv_usb_select(const uint8_t *configuration, size_t bytes,
     unsigned int have_interface, have_hci, have_voice, hci_roles, voice_roles, bit;
     uint8_t associated[32];
     const uint8_t *descriptor;
-    if (configuration == NULL || output == NULL || bytes < 9 ||
+    if ((quirks & ~BTV_USB_QUIRK_BCM_VENDOR_CLASS) != 0 ||
+        configuration == NULL || output == NULL || bytes < 9 ||
         configuration[0] < 9 || configuration[1] != USB_CONFIG)
         return BTV_USB_INVALID;
     total = read16(configuration + 2);
@@ -79,6 +81,8 @@ int btv_usb_select(const uint8_t *configuration, size_t bytes,
         }
         offset += length;
     }
+    /* The vendor-class exception is only for the standalone function. */
+    if (found.composite) quirks = 0;
     interface_kind = expected = seen = endpoint_mask = have_interface = 0;
     have_hci = have_voice = hci_roles = voice_roles = 0;
     offset = configuration[0];
@@ -109,15 +113,18 @@ int btv_usb_select(const uint8_t *configuration, size_t bytes,
                 interface_kind = 1;
             }
             else if (descriptor[2] == found.voice_interface && descriptor[3] == alternate &&
-                     descriptor[5] == USB_CLASS_WIRELESS &&
+                     (descriptor[5] == USB_CLASS_WIRELESS ||
+                      ((quirks & BTV_USB_QUIRK_BCM_VENDOR_CLASS) && descriptor[5] == 0xff)) &&
                      descriptor[6] == 1 && descriptor[7] == 1)
             {
                 if (have_voice++)
                     return BTV_USB_INVALID;
                 interface_kind = 2;
             }
-            if (interface_kind && (descriptor[5] != USB_CLASS_WIRELESS ||
-                                   descriptor[6] != 1 || descriptor[7] != 1))
+            if (interface_kind &&
+                ((descriptor[5] != USB_CLASS_WIRELESS &&
+                  !((quirks & BTV_USB_QUIRK_BCM_VENDOR_CLASS) && descriptor[5] == 0xff)) ||
+                 descriptor[6] != 1 || descriptor[7] != 1))
                 return BTV_USB_UNSUPPORTED;
         }
         else if (descriptor[1] == USB_ENDPOINT)
@@ -195,6 +202,12 @@ int btv_usb_select(const uint8_t *configuration, size_t bytes,
         return BTV_USB_UNSUPPORTED;
     *output = found;
     return BTV_USB_READY;
+}
+
+int btv_usb_select(const uint8_t *configuration, size_t bytes,
+                    uint8_t alternate, btv_usb_endpoints *output)
+{
+    return btv_usb_select_quirks(configuration, bytes, alternate, 0, output);
 }
 
 int btv_usb_command_setup(const btv_usb_endpoints *ep, uint32_t length,

@@ -115,6 +115,13 @@ int main(void) {
         assert(btv_native_usb_voice(&native_backend,1)==BTV_HOST_BRIDGE_UNSUPPORTED);
         assert(btv_native_usb_voice(&native_backend,0)==BTV_HOST_BRIDGE_OK);
     }
+    reset(); setup(1,"USB2",NULL);
+    {
+        uint8_t *r=nodes[0]+sizeof(uint8_t *), *dev=r+32, *cfg=dev+18;
+        dev[4]=0xff; dev[8]=0xb4; dev[9]=0x0b; dev[10]=6; dev[11]=3; cfg[14]=0xff;
+        assert(btv_host_bridge_inspect(&info) && info.vendor==0x0bb4 && info.product==0x0306);
+        n_opened=0; assert(btv_native_usb_open(&native_backend) && n_opened==3);
+    }
     reset(); setup(1,"USB2",NULL); assert(btv_host_bridge_inspect(&info));
     native_backend.device.endpoints.hci_interface = 2;
     native_backend.device.endpoints.composite = 1;

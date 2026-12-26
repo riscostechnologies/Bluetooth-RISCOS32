@@ -26,6 +26,7 @@ int btv_usb_service_decode(const uint8_t *record, size_t bytes,
     const uint8_t *device;
     size_t total, offset, name_length, i;
     int status;
+    unsigned int quirks = 0;
     if (record == NULL || output == NULL || bytes < USB_SERVICE_PREFIX)
         return BTV_USB_INVALID;
     total = service_u16(record);
@@ -48,13 +49,18 @@ int btv_usb_service_decode(const uint8_t *record, size_t bytes,
     device = record + offset;
     if (device[0] < 18 || device[0] > total - offset || device[1] != USB_DEVICE_DESCRIPTOR)
         return BTV_USB_INVALID;
+    /* These exact BCM20703 USB devices expose vendor class ff/01/01. */
+    if ((service_u16(device + 8) == 0x0bb4 && service_u16(device + 10) == 0x0306) ||
+        (service_u16(device + 8) == 0x0a5c && service_u16(device + 10) == 0x6410))
+        quirks = BTV_USB_QUIRK_BCM_VENDOR_CLASS;
     /* Composite devices use the USB IAD class; the matching Bluetooth IAD
      * and its HCI interface are verified by btv_usb_select below. */
     if ((record[28] != BTV_USB_SPEED_FULL && record[28] != BTV_USB_SPEED_HIGH) ||
         (record[28] == BTV_USB_SPEED_HIGH && alternate != 0) ||
         !((device[4] == 0xe0 && device[5] == 1 && device[6] == 1) ||
           (device[4] == 0 && device[5] == 0 && device[6] == 0) ||
-          (device[4] == 0xef && device[5] == 2 && device[6] == 1)))
+          (device[4] == 0xef && device[5] == 2 && device[6] == 1) ||
+          (quirks && device[4] == 0xff && device[5] == 1 && device[6] == 1)))
         return BTV_USB_UNSUPPORTED;
     memset(&result, 0, sizeof(result));
     memcpy(result.name, record + 4, name_length);
@@ -67,7 +73,8 @@ int btv_usb_service_decode(const uint8_t *record, size_t bytes,
     if (result.address == 0 || result.address > 127)
         return BTV_USB_INVALID;
     offset += device[0];
-    status = btv_usb_select(record + offset, total - offset, alternate, &result.endpoints);
+    status = btv_usb_select_quirks(record + offset, total - offset, alternate,
+                                   quirks, &result.endpoints);
     if (status != BTV_USB_READY)
         return status;
     /* High-speed bulk permits 512 bytes and interrupt endpoints up to 1024.
