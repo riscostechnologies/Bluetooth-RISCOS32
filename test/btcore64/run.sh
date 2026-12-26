@@ -18,3 +18,77 @@ run hid "-x c $T/hid.c" hid_input
 run pure "$(for f in $T/pure.c $T/test_*.c; do printf -- '-x c %s ' $f; done)" hci_inquiry hci_pairing hci_security hci_frame l2cap_signal l2cap_channel l2cap_dispatch acl_transmit acl_receive acl_link sdp_query sdp_record sdp_data sdp_session
 run sbc "-x c $T/sbc.c" sbc_encoder
 run uart "-x c $T/uart.c" btuartcalc usb_transport usb_service rtl_firmware hci_bootstrap hci_frame hci_version
+
+# Compile the actual discovery/selection functions with fake service records.
+# Their surrounding platform calls use ARM SWIs and cannot run on the host.
+python3 - "$B" "$O/selection.c" <<'PYTEST'
+from pathlib import Path
+import sys
+base = Path(sys.argv[1])
+usb=(base / 'port/c/native_usb').read_text()
+host=(base / 'port/c/host_bridge').read_text()
+usb=usb[usb.index('int btv_native_usb_inspect('):usb.index('int btv_native_usb_open(')]
+host=host[host.index('int btv_host_bridge_inspect('):host.index('static int result_call(')]
+pre=r'''
+#include <stdio.h>
+#include <stdint.h>
+#include <string.h>
+#include <assert.h>
+#include "native_usb.h"
+enum bridge_backend { BRIDGE_NONE, BRIDGE_HOST, BRIDGE_NATIVE, BRIDGE_UART, BRIDGE_RO5 };
+static enum bridge_backend selected_backend;
+static btv_native_usb native_backend;
+static unsigned char nodes[3][128];
+static int n_nodes, freed, service_ok=1, pine, pi, pine_open, pi_open;
+static int service_connected(uint8_t **out) { *out = n_nodes ? nodes[0] : NULL; return service_ok; }
+static int free_service_record(uint8_t *p) { (void)p; freed++; return 1; }
+static int supports_async_control(const char *name) { return !strcmp(name, "USB2"); }
+static int btv_uart_inspect(void) { return pine; }
+static int btv_ro5_inspect(void) { return pi; }
+static int btv_uart_is_open(void) { return pine_open; }
+static int btv_ro5_is_open(void) { return pi_open; }
+static int bridge_call(uint32_t r[6]) { (void)r; return 0; }
+'''
+post=r'''
+static void setup(int count, const char *first, const char *second) {
+    const uint8_t config[] = {9,2,39,0,1,1,0,0x80,50, 9,4,0,0,3,0xe0,1,1,0,
+        7,5,0x81,3,16,0,1, 7,5,0x82,2,64,0,0, 7,5,2,2,64,0,0};
+    int i; const char *names[]={first,second};
+    memset(nodes,0,sizeof nodes); n_nodes=count; freed=0; service_ok=1;
+    for (i=0;i<count;i++) {
+        uint8_t *next=i+1<count ? nodes[i+1] : NULL, *r=nodes[i]+sizeof next, *dev=r+32;
+        memcpy(nodes[i],&next,sizeof next); r[0]=32+18+sizeof config; r[2]=32;
+        strcpy((char *)r+4,names[i]); r[24]=1; r[25]=(uint8_t)(i+1); r[28]=2;
+        dev[0]=18; dev[1]=1; dev[4]=0xe0; dev[5]=1; dev[6]=1; dev[8]=(uint8_t)(i+1);
+        memcpy(dev+18,config,sizeof config);
+    }
+}
+static void reset(void) { selected_backend=BRIDGE_NONE; memset(&native_backend,0,sizeof native_backend); pine=pi=pine_open=pi_open=0; }
+int main(void) {
+    btv_host_bridge_info info;
+    reset(); setup(2,"USB1","USB2");
+    assert(btv_host_bridge_inspect(&info) && selected_backend==BRIDGE_NATIVE && native_backend.async_control && !strcmp(native_backend.device.name,"USB2") && freed==2);
+    reset(); setup(2,"USB2","USB1");
+    assert(btv_host_bridge_inspect(&info) && selected_backend==BRIDGE_NATIVE && !strcmp(native_backend.device.name,"USB2") && freed==2);
+    reset(); setup(1,"USB1",NULL); pine=1;
+    assert(btv_host_bridge_inspect(&info) && selected_backend==BRIDGE_UART && info.result==BTV_HOST_BRIDGE_OK && freed==1);
+    reset(); setup(1,"USB1",NULL); pi=1;
+    assert(btv_host_bridge_inspect(&info) && selected_backend==BRIDGE_RO5 && info.result==BTV_HOST_BRIDGE_OK);
+    reset(); setup(1,"USB1",NULL);
+    assert(btv_host_bridge_inspect(&info) && selected_backend==BRIDGE_NATIVE && (int32_t)info.result==BTV_HOST_BRIDGE_UNSUPPORTED && freed==1);
+    reset(); setup(1,"USB2",NULL); pine=1;
+    assert(btv_host_bridge_inspect(&info) && selected_backend==BRIDGE_NATIVE && info.result==BTV_HOST_BRIDGE_OK);
+    reset(); setup(0,NULL,NULL); pi=1;
+    assert(btv_host_bridge_inspect(&info) && selected_backend==BRIDGE_RO5);
+    reset(); setup(1,"USB1",NULL); assert(btv_host_bridge_inspect(&info));
+    setup(0,NULL,NULL); assert(!btv_host_bridge_inspect(&info) && selected_backend==BRIDGE_NONE);
+    reset(); setup(1,"USB2",NULL); selected_backend=BRIDGE_NATIVE; native_backend.opened=1; native_backend.async_control=1;
+    assert(btv_host_bridge_inspect(&info) && selected_backend==BRIDGE_NATIVE && freed==0);
+    puts("adapter selection: multiple USB, built-in fallback, absent adapters and open backend passed");
+    return 0;
+}
+'''
+Path(sys.argv[2]).write_text(pre+usb+host+post)
+PYTEST
+gcc $CF -std=c99 "$O/selection.c" $(src usb_service usb_transport) -o "$O/selection"
+"$O/selection"

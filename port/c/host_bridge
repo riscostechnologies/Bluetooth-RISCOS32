@@ -44,6 +44,7 @@ static int bridge_call(uint32_t values[6])
 int btv_host_bridge_inspect(btv_host_bridge_info *info)
 {
     uint32_t values[6];
+    int native_found;
     if (info == 0)
         return 0;
     info->version = info->max_transfer_bytes = info->max_iso_packets = 0;
@@ -88,21 +89,25 @@ int btv_host_bridge_inspect(btv_host_bridge_info *info)
     if (!bridge_call(values) || values[0] != BTV_HOST_BRIDGE_ABI)
     {
         selected_backend = BRIDGE_NONE;
-        if (!btv_native_usb_inspect(&native_backend))
+        native_found = btv_native_usb_inspect(&native_backend);
+        if (!native_found || !native_backend.async_control)
         {
-            /* No USB adapter: try each supported board's own controller. */
+            /* Prefer the built-in radio over a USB adapter that cannot send
+             * commands. Keep the USB diagnostic when no radio is present. */
             if (btv_uart_inspect())
                 selected_backend = BRIDGE_UART;
             else if (btv_ro5_inspect())
                 selected_backend = BRIDGE_RO5;
-            else
-                return 0;
-            info->version = BTV_HOST_BRIDGE_ABI;
-            info->max_transfer_bytes = BTV_HOST_BRIDGE_IO_BYTES;
-            info->result = BTV_HOST_BRIDGE_OK;
-            info->vendor = 0x0A5C;
-            info->product = 0x4345;
-            return 1;
+            if (selected_backend != BRIDGE_NONE)
+            {
+                info->version = BTV_HOST_BRIDGE_ABI;
+                info->max_transfer_bytes = BTV_HOST_BRIDGE_IO_BYTES;
+                info->result = BTV_HOST_BRIDGE_OK;
+                info->vendor = 0x0A5C;
+                info->product = 0x4345;
+                return 1;
+            }
+            if (!native_found) return 0;
         }
         selected_backend = BRIDGE_NATIVE;
         info->version = BTV_HOST_BRIDGE_ABI;

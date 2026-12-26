@@ -515,12 +515,18 @@ int btv_native_usb_inspect(btv_native_usb *transport)
         memcpy(&next, answer, sizeof(next));
         record = answer + sizeof(next);
         size = (unsigned int)record[0] | ((unsigned int)record[1] << 8);
-        if (!found &&
+        if (!async_control &&
             btv_usb_service_decode(record, size, 0, &device) == BTV_USB_READY)
         {
-            selected = device;
-            async_control = (uint8_t)supports_async_control(device.name);
-            found = 1;
+            uint8_t candidate_async = (uint8_t)supports_async_control(device.name);
+            /* Keep the first adapter for diagnostics if none can run, but
+             * prefer one whose USBDriver can actually submit HCI commands. */
+            if (!found || candidate_async)
+            {
+                selected = device;
+                async_control = candidate_async;
+                found = 1;
+            }
         }
         if (!free_service_record(answer)) valid = 0;
         answer = next;
