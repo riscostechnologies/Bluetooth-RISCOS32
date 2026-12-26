@@ -366,6 +366,9 @@ extern const uint8_t *(*btc_vendor_patch)(uint8_t hci_version,
 extern int (*btc_vendor_needs_security)(uint8_t hci_version,
                                         uint16_t hci_revision,
                                         uint16_t lmp_subversion);
+extern int (*btc_vendor_requires_rom)(uint8_t hci_version,
+                                       uint16_t hci_revision,
+                                       uint16_t lmp_subversion);
 extern void (*btc_vendor_release)(void);
 
 /* A line on the HAL debug channel: "[bt] core: <what> <value in hex>". */

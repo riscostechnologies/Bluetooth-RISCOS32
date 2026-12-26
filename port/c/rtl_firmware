@@ -24,6 +24,38 @@ static uint32_t get32(const uint8_t *p)
            ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
 }
 
+/* Extension instructions end with their length and opcode and are read in
+ * reverse. A project instruction has one byte of data and opcode zero. */
+static int rtl_project(const uint8_t *fw, size_t bytes, size_t header,
+                       uint8_t project, size_t *footer)
+{
+    static const uint8_t signature[4] = { 0x51, 0x04, 0xfd, 0x77 };
+    size_t at = bytes - 4;
+    int found = 0;
+    if (memcmp(fw + at, signature, sizeof signature) != 0) return -3;
+    while (at > header)
+    {
+        unsigned int op = fw[--at], length;
+        if (op == 0xff)
+        {
+            if (!found) return -5;
+            *footer = at;
+            return 0;
+        }
+        if (at <= header) return -4;
+        length = fw[--at];
+        if (length == 0 || length > at - header) return -4;
+        at -= length;
+        if (op == 0)
+        {
+            if (length != 1 || found) return -4;
+            if (fw[at] != project) return -5;
+            found = 1;
+        }
+    }
+    return -5;
+}
+
 typedef struct rtl_device
 {
     uint16_t lmp, revision;
@@ -34,9 +66,10 @@ typedef struct rtl_device
 static const rtl_device *rtl_find(uint8_t hci_version, uint16_t hci_revision,
                                   uint16_t lmp_subversion)
 {
-    /* Zero HCI version preserves the established RTL8761BU match. */
+    /* Zero HCI version means the controller identity uses the other fields. */
     static const rtl_device devices[] = {
         { 0x8761u, 0x000bu, 0,    14, 0, 1, "rtl8761bu_fw" },
+        { 0x8761u, 0x000eu, 0,    51, 0, 1, "rtl8761cu_fw" },
         { 0x8761u, 0x000au, 0x06,  3, 0, 1, "rtl8761a_fw" },
         { 0x8723u, 0x000bu, 0x06,  1, 0, 1, "rtl8723b_fw" },
         { 0x8723u, 0x000du, 0x08,  9, 1, 1, "rtl8723d_fw" },
@@ -86,31 +119,19 @@ int btv_rtl_build_patch(const uint8_t *fw, size_t fw_bytes,
                         uint8_t *out, size_t out_bytes, size_t *patch_bytes)
 {
     static const uint8_t signature[8] = { 'R','e','a','l','t','e','c','h' };
-    static const uint8_t extension[4] = { 0x51, 0x04, 0xfd, 0x77 };
-    const uint8_t *p;
     unsigned int count, i;
-    int found_project = -1;
+    int result;
+    size_t footer, table_end;
     uint32_t length = 0, offset = 0;
     /* Header: signature 8, firmware version 4, section count 2. */
     if (fw == NULL || out == NULL || patch_bytes == NULL ||
         (cfg == NULL && cfg_bytes != 0) || fw_bytes < 14u + 4u + 3u) return -1;
     if (memcmp(fw, signature, 8) != 0) return -2;
-    if (memcmp(fw + fw_bytes - 4, extension, 4) != 0) return -3;
-    /* The extension, read backwards from its signature: opcode, length,
-     * data; opcode 0 with length 1 is the project ID, 0xff ends it. */
-    p = fw + fw_bytes - 4;
-    while (p >= fw + 14 + 3)
-    {
-        uint8_t opcode = *--p, len = *--p, data = *--p;
-        if (opcode == 0xff) break;
-        if (len == 0) return -4;
-        if (opcode == 0 && len == 1) { found_project = data; break; }
-        if ((size_t)(p - fw) < len) return -4;
-        p -= len;
-    }
-    if (found_project != project) return -5;
+    result = rtl_project(fw, fw_bytes, 14u, project, &footer);
+    if (result != 0) return result;
     count = get16(fw + 12);
-    if (14u + 8u * count > fw_bytes) return -6;
+    table_end = 14u + 8u * count;
+    if (table_end > footer) return -6;
     /* Chip IDs, then lengths, then offsets; the section for ROM version v
      * has chip ID v + 1. */
     for (i = 0; i < count; ++i)
@@ -120,7 +141,8 @@ int btv_rtl_build_patch(const uint8_t *fw, size_t fw_bytes,
             offset = get32(fw + 14 + 4 * count + 4 * i);
             break;
         }
-    if (i == count || length < 4 || offset > fw_bytes || length > fw_bytes - offset)
+    if (i == count || length < 4 || offset < table_end || offset > footer ||
+        length > footer - offset)
         return -7;
     if (length > out_bytes || cfg_bytes > out_bytes - length) return -8;
     memcpy(out, fw + offset, length);
@@ -201,34 +223,16 @@ int btv_rtl_build_patch_v2(const uint8_t *fw, size_t fw_bytes,
                            uint8_t *out, size_t out_bytes, size_t *patch_bytes)
 {
     static const uint8_t signature[8] = { 'R','T','B','T','C','o','r','e' };
-    static const uint8_t extension[4] = { 0x51, 0x04, 0xfd, 0x77 };
     rtl_v2_scan scan, choice;
-    size_t p, footer = 0, written = 0, before;
+    size_t footer = 0, written = 0, before;
     uint32_t sections;
     unsigned int rank;
-    int result, found = 0;
+    int result;
     if (fw == NULL || out == NULL || patch_bytes == NULL ||
         (cfg == NULL && cfg_bytes != 0) || fw_bytes < 27u) return -1;
     if (memcmp(fw, signature, 8) != 0) return -2;
-    if (memcmp(fw + fw_bytes - 4, extension, 4) != 0) return -3;
-    p = fw_bytes - 4;
-    while (p > 20)
-    {
-        unsigned int op = fw[--p], len;
-        if (op == 0xff) break;
-        if (p <= 20) return -4;
-        len = fw[--p];
-        if (len == 0 || len > p - 20) return -4;
-        p -= len;
-        if (op == 0 && len == 1)
-        {
-            if (fw[p] != project) return -5;
-            footer = p;
-            found = 1;
-            break;
-        }
-    }
-    if (!found) return -5;
+    result = rtl_project(fw, fw_bytes, 20u, project, &footer);
+    if (result != 0) return result;
     sections = get32(fw + 16);
     if (sections == 0 || sections > (footer - 20) / 8u) return -6;
     memset(&scan, 0, sizeof scan);

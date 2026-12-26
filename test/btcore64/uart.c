@@ -48,6 +48,7 @@ static void realtek_checks(void)
         const char *fw, *config;
     } cases[] = {
         { 10, 14, 0, 0x000b, 0x8761, "rtl8761bu_fw", "rtl8761bu_config" },
+        { 13, 51, 0, 0x000e, 0x8761, "rtl8761cu_fw", "rtl8761cu_config" },
         {  6,  3, 0, 0x000a, 0x8761, "rtl8761a_fw",  "rtl8761a_config" },
         {  6,  1, 0, 0x000b, 0x8723, "rtl8723b_fw",  "rtl8723b_config" },
         {  8,  9, 1, 0x000d, 0x8723, "rtl8723d_fw",  "rtl8723d_config" },
@@ -66,7 +67,8 @@ static void realtek_checks(void)
         CHECK("Realtek USB identity selects the correct firmware",
               leaf != NULL && strcmp(leaf, cases[i].fw) == 0 &&
               project == cases[i].project && required == cases[i].config_required);
-        if (i != 0)
+        if (!(cases[i].lmp == 0x8761 &&
+              (cases[i].revision == 0x000b || cases[i].revision == 0x000e)))
             CHECK("wrong HCI version does not select this firmware",
                   btv_rtl_firmware_name((uint8_t)(cases[i].version + 1), cases[i].revision,
                                         cases[i].lmp, &project, &required) == NULL);
@@ -105,6 +107,7 @@ static void realtek_checks(void)
         {
             unsigned int chip = fw[14] | (unsigned int)fw[15] << 8;
             size_t sentinel = 12345u;
+            uint8_t *extra = malloc(fw_bytes + 4u);
             CHECK("missing config storage is rejected", btv_rtl_build_patch(fw, fw_bytes, NULL, 1,
                   (uint8_t)(chip - 1u), cases[i].project, out, fw_bytes + cfg_bytes, &sentinel) == -1 &&
                   sentinel == 12345u);
@@ -113,9 +116,39 @@ static void realtek_checks(void)
                   sentinel == 12345u);
             CHECK("missing output is rejected", btv_rtl_build_patch(fw, fw_bytes, cfg, cfg_bytes,
                   (uint8_t)(chip - 1u), cases[i].project, NULL, fw_bytes + cfg_bytes, &sentinel) == -1);
+            CHECK("extended firmware buffer allocated", extra != NULL);
+            if (extra != NULL)
+            {
+                size_t valid_bytes = 0, extended_bytes = 0;
+                uint8_t *reference = malloc(fw_bytes + cfg_bytes + 4u);
+                CHECK("reference firmware buffer allocated", reference != NULL);
+                memcpy(extra, fw, fw_bytes - 4u);
+                memcpy(extra + fw_bytes - 4u, (const uint8_t[]){0xaa,0xbb,2,0x30}, 4);
+                memcpy(extra + fw_bytes, fw + fw_bytes - 4u, 4);
+                CHECK("realtek v1 accepts a later two-byte extension instruction",
+                      reference != NULL && btv_rtl_build_patch(extra,fw_bytes+4u,cfg,cfg_bytes,(uint8_t)(chip-1u),
+                                          cases[i].project,out,fw_bytes+cfg_bytes+4u,&extended_bytes)==0 &&
+                      btv_rtl_build_patch(fw,fw_bytes,cfg,cfg_bytes,(uint8_t)(chip-1u),cases[i].project,
+                                          reference,fw_bytes+cfg_bytes+4u,&valid_bytes)==0 &&
+                      extended_bytes == valid_bytes && memcmp(out,reference,valid_bytes)==0);
+                /* The selected payload must not be the file header. */
+                memcpy(extra, fw, fw_bytes);
+                memset(extra + 14u + 4u*count, 0, 4);
+                sentinel = 12345u;
+                CHECK("realtek v1 rejects patch offsets into its header",
+                      btv_rtl_build_patch(extra,fw_bytes,cfg,cfg_bytes,(uint8_t)(chip-1u),
+                                          cases[i].project,out,fw_bytes+cfg_bytes+4u,&sentinel)==-7 &&
+                      sentinel==12345u);
+                free(reference);
+                free(extra);
+            }
         }
         free(out); free(cfg); free(fw);
     }
+    CHECK("RTL8761CU permits reported HCI version variants with exact revision",
+          btv_rtl_firmware_format(0x0d,0x000e,0x8761)==1 &&
+          btv_rtl_firmware_format(0x0c,0x000e,0x8761)==1 &&
+          btv_rtl_firmware_format(0x0d,0x000f,0x8761)==0);
 }
 
 static void realtek_fragments(size_t patch_size, uint32_t delay)
@@ -249,6 +282,15 @@ static void realtek_v2_checks(void)
         CHECK("v2 selects the matching security header",
               btv_rtl_build_patch_v2(synthetic,sizeof synthetic,cfg,sizeof cfg,0,20,7,
                                      out,sizeof out,&n)==0 && n==13 && memcmp(out,"SIGDUMTWOONEC",13)==0);
+        {
+            uint8_t extra[sizeof synthetic + 4];
+            memcpy(extra,synthetic,sizeof synthetic-4);
+            memcpy(extra+sizeof synthetic-4,(const uint8_t[]){0xaa,0xbb,2,0x30},4);
+            memcpy(extra+sizeof synthetic,synthetic+sizeof synthetic-4,4);
+            CHECK("v2 skips extra metadata after the project instruction",
+                  btv_rtl_build_patch_v2(extra,sizeof extra,cfg,sizeof cfg,0,20,0,
+                                         out,sizeof out,&n)==0 && n==10 && memcmp(out,"DUMTWOONEC",10)==0);
+        }
         memset(out,0x5a,sizeof out); n=99;
         CHECK("unknown v2 security selector does not publish a patch",
               btv_rtl_build_patch_v2(synthetic,sizeof synthetic,cfg,sizeof cfg,0,20,9,
@@ -291,6 +333,28 @@ static void realtek_v2_bootstrap(void)
     CHECK("v2 version command", btv_hci_bootstrap_command(&boot,command,sizeof command)==3 && btv_hci_bootstrap_sent(&boot,2));
     CHECK("v2 version reply", btv_hci_bootstrap_event(&boot,version,sizeof version,3)==1);
     CHECK("v2 ROM command", btv_hci_bootstrap_command(&boot,command,sizeof command)==3 && btv_hci_bootstrap_sent(&boot,4));
+    failed = boot;
+    {
+        static const uint8_t rejected_rom[] = {0x0e,4,1,0x6d,0xfc,1};
+        CHECK("failed ROM query is recorded", btv_hci_bootstrap_event(&failed,rejected_rom,sizeof rejected_rom,5)==1 &&
+              !failed.rom_known && failed.rom_status==1);
+        CHECK("v2 refuses to guess a ROM after a rejected query",
+              !btv_hci_bootstrap_read_security(&failed) && failed.stage==BTV_BOOT_FAILED &&
+              failed.error==BTV_BOOT_CONTROLLER_ERROR);
+    }
+    failed = boot;
+    {
+        static const uint8_t short_rom[] = {0x0e,4,1,0x6d,0xfc,0};
+        CHECK("truncated ROM reply is recorded", btv_hci_bootstrap_event(&failed,short_rom,sizeof short_rom,5)==1 &&
+              !failed.rom_known);
+        CHECK("v2 refuses to guess a ROM from a truncated reply",
+              !btv_hci_bootstrap_read_security(&failed) && failed.stage==BTV_BOOT_FAILED &&
+              failed.error==BTV_BOOT_BAD_EVENT);
+        failed = boot;
+        CHECK("legacy controllers retain the ROM-zero fallback",
+              btv_hci_bootstrap_event(&failed,short_rom,sizeof short_rom,5)==1 &&
+              btv_hci_bootstrap_needs_patch(&failed,&hci,&rev,&sub,&rv) && rv==0);
+    }
     CHECK("v2 ROM reply", btv_hci_bootstrap_event(&boot,rom,sizeof rom,5)==1 &&
           btv_hci_bootstrap_needs_patch(&boot,&hci,&rev,&sub,&rv));
     CHECK("v2 security query starts", btv_hci_bootstrap_read_security(&boot));
@@ -321,6 +385,36 @@ static void realtek_v2_bootstrap(void)
         btv_hci_bootstrap_tick(&failed, 5007);
         CHECK("long-patch allowance retains the inactivity timeout",
               failed.stage == BTV_BOOT_FAILED && failed.error == BTV_BOOT_TIMEOUT);
+        failed = boot;
+        btv_hci_bootstrap_patch(&failed, patch, sizeof patch);
+        CHECK("v2 fragment starts", btv_hci_bootstrap_command(&failed,command,sizeof command)==7 &&
+              btv_hci_bootstrap_sent(&failed,8));
+        {
+            static const uint8_t incomplete[] = {0x0e,4,1,0x20,0xfc,0};
+            CHECK("missing fragment index cannot advance the download",
+                  btv_hci_bootstrap_event(&failed,incomplete,sizeof incomplete,9)<0 &&
+                  failed.stage==BTV_BOOT_FAILED && failed.error==BTV_BOOT_BAD_EVENT);
+        }
+        failed = boot;
+        btv_hci_bootstrap_patch(&failed, patch, sizeof patch);
+        (void)btv_hci_bootstrap_command(&failed,command,sizeof command);
+        (void)btv_hci_bootstrap_sent(&failed,8);
+        {
+            static const uint8_t missing_status[] = {0x0e,3,1,0x20,0xfc};
+            CHECK("missing fragment status cannot be mistaken for success",
+                  btv_hci_bootstrap_event(&failed,missing_status,sizeof missing_status,9)<0 &&
+                  failed.stage==BTV_BOOT_FAILED && failed.error==BTV_BOOT_BAD_EVENT);
+        }
+        failed = boot;
+        btv_hci_bootstrap_patch(&failed, patch, sizeof patch);
+        (void)btv_hci_bootstrap_command(&failed,command,sizeof command);
+        (void)btv_hci_bootstrap_sent(&failed,8);
+        {
+            static const uint8_t rejected[] = {0x0e,5,1,0x20,0xfc,1,0x80};
+            CHECK("controller fragment rejection stops the download",
+                  btv_hci_bootstrap_event(&failed,rejected,sizeof rejected,9)<0 &&
+                  failed.stage==BTV_BOOT_FAILED && failed.error==BTV_BOOT_CONTROLLER_ERROR);
+        }
     }
 }
 

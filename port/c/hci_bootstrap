@@ -125,9 +125,22 @@ int btv_hci_bootstrap_needs_patch(const btv_hci_bootstrap *boot,
     return 1;
 }
 
+int btv_hci_bootstrap_require_rom(btv_hci_bootstrap *boot)
+{
+    if (boot->vendor != BTV_VENDOR_NEED_PATCH || boot->awaiting) return 0;
+    if (!boot->rom_known)
+    {
+        (void)fail(boot, boot->rom_status ? BTV_BOOT_CONTROLLER_ERROR : BTV_BOOT_BAD_EVENT,
+                   boot->rom_status);
+        return 0;
+    }
+    return 1;
+}
+
 int btv_hci_bootstrap_read_security(btv_hci_bootstrap *boot)
 {
-    if (boot->vendor != BTV_VENDOR_NEED_PATCH || boot->security_checked || boot->awaiting)
+    if (boot->vendor != BTV_VENDOR_NEED_PATCH || boot->security_checked || boot->awaiting ||
+        !btv_hci_bootstrap_require_rom(boot))
         return 0;
     boot->vendor = BTV_VENDOR_SECURITY;
     return 1;
@@ -229,8 +242,9 @@ static int vendor_event(btv_hci_bootstrap *boot, const uint8_t *packet,
         return 1;
     case BTV_VENDOR_ROM:
         /* Older parts have no ROM version: zero, as Linux takes it. */
-        boot->rom_version = packet[0] == 0x0e && status == 0 && bytes >= 7
-                            ? packet[6] : 0;
+        boot->rom_known = (uint8_t)(packet[0] == 0x0e && status == 0 && bytes >= 7);
+        boot->rom_status = status;
+        boot->rom_version = boot->rom_known ? packet[6] : 0;
         boot->vendor = BTV_VENDOR_NEED_PATCH;
         return 1;
     case BTV_VENDOR_SECURITY:
@@ -241,8 +255,12 @@ static int vendor_event(btv_hci_bootstrap *boot, const uint8_t *packet,
         boot->vendor = BTV_VENDOR_NEED_PATCH;
         return 1;
     case BTV_VENDOR_DOWNLOAD:
-        if (packet[0] != 0x0e || status != 0)
+        if (status != 0)
             return fail(boot, BTV_BOOT_CONTROLLER_ERROR, status);
+        /* HCI_Download returns status and an index; never advance on a
+         * truncated completion that happens to omit the status byte. */
+        if (packet[0] != 0x0e || bytes != 7)
+            return fail(boot, BTV_BOOT_BAD_EVENT, status);
         if (boot->patch_sent / 252u == boot->patch_bytes / 252u)
         {
             /* The last fragment: the patch runs; now the usual Reset. */

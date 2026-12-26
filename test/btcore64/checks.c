@@ -52,6 +52,8 @@ static void send_event(const uint8_t *event, unsigned int length)
 static int full_controller;
 static int fake_realtek;
 static int fake_realtek_v2;
+static int fake_realtek_cu;
+static int fake_rom_failure;
 
 static unsigned int boot_reply(uint16_t opcode, uint8_t *e)
 {
@@ -71,8 +73,11 @@ static unsigned int boot_reply(uint16_t opcode, uint8_t *e)
 	                 e[10] = 0x5d; e[11] = 0; e[12] = 0x61; e[13] = 0x87; }
 	             if (fake_realtek_v2) { e[6] = 11; e[7] = 11; e[8] = 0;
 	                 e[10] = 0x5d; e[11] = 0; e[12] = 0x52; e[13] = 0x88; }
+	             if (fake_realtek_cu) { e[6] = 13; e[7] = 14; e[8] = 0;
+	                 e[10] = 0x5d; e[11] = 0; e[12] = 0x61; e[13] = 0x87; }
 	             break;
-	case 0xfc6d: n = 7; e[6] = 2; break;
+	case 0xfc6d: if (fake_rom_failure) { n = 6; e[5] = 1; }
+	             else { n = 7; e[6] = 2; } break;
 	case 0xfc61: n = 8; e[6] = 7; e[7] = 0; break;
 	case 0x1002: n = 70; break;
 	case 0x2002: n = 9; e[6] = 0xfb; e[7] = 0x00; e[8] = 8; break;  /* LE buffer */
@@ -217,6 +222,9 @@ static const uint8_t *no_vendor_patch(uint8_t version, uint16_t revision, uint16
 }
 static int v2_needs_security(uint8_t version, uint16_t revision, uint16_t subversion)
 { return version == 11 && revision == 11 && subversion == 0x8852; }
+static int modern_requires_rom(uint8_t version, uint16_t revision, uint16_t subversion)
+{ return v2_needs_security(version, revision, subversion) ||
+         (revision == 14 && subversion == 0x8761); }
 void btc_l2cap_link_closed(btc_core *c, uint8_t l) { (void)c; (void)l; }
 void btc_l2cap_receive(btc_core *c, uint8_t l, const uint8_t *p, size_t n)
 { (void)c; (void)l; (void)p; (void)n; }
@@ -1504,6 +1512,7 @@ static void adapter_identification(void)
 	patch_calls = 0;
 	fake_realtek = 1;
 	btc_vendor_needs_security = v2_needs_security;
+	btc_vendor_requires_rom = modern_requires_rom;
 	CHECK("a Realtek controller starts probing", btc_start(&core, (struct btc_profiles *)profiles_storage,
 	                                                         &completion, clock_ms));
 	for (i = 0; i < 300 && core.state != BTC_READY && core.state != BTC_FAILED; ++i) pump(1);
@@ -1521,8 +1530,37 @@ static void adapter_identification(void)
 	CHECK("v2 selector query precedes the firmware provider", core.state == BTC_READY && patch_calls == 1 &&
 	      patch_hci_version == 11 && patch_revision == 11 && patch_lmp == 0x8852 &&
 	      patch_rom == 2 && patch_security == 7 && opcode_of(2) == 0xfc61);
+	memset(sent, 0, sizeof sent);
+	sent_count = queue_head = queue_tail = 0;
+	patch_calls = 0; fake_rom_failure = 1;
+	CHECK("a v2 controller starts despite a later ROM-query failure",
+	      btc_start(&core, (struct btc_profiles *)profiles_storage, &completion, clock_ms));
+	for (i = 0; i < 300 && core.state != BTC_READY && core.state != BTC_FAILED; ++i) pump(1);
+	CHECK("v2 ROM-query failure stops before selector or patch provider",
+	      core.state == BTC_FAILED && patch_calls == 0 && sent_count == 2 && opcode_of(1) == 0xfc6d);
+	fake_realtek_v2 = 0; fake_realtek_cu = 1;
+	memset(sent, 0, sizeof sent);
+	sent_count = queue_head = queue_tail = 0;
+	patch_calls = 0;
+	CHECK("an RTL8761CU starts before a failed ROM query",
+	      btc_start(&core, (struct btc_profiles *)profiles_storage, &completion, clock_ms));
+	for (i = 0; i < 300 && core.state != BTC_READY && core.state != BTC_FAILED; ++i) pump(1);
+	CHECK("RTL8761CU ROM-query failure cannot reach the patch provider",
+	      core.state == BTC_FAILED && patch_calls == 0 && sent_count == 2);
+	fake_realtek_cu = 0; fake_realtek = 1;
+	memset(sent, 0, sizeof sent);
+	sent_count = queue_head = queue_tail = 0;
+	patch_calls = 0;
+	CHECK("an older Realtek controller starts before a failed ROM query",
+	      btc_start(&core, (struct btc_profiles *)profiles_storage, &completion, clock_ms));
+	for (i = 0; i < 300 && core.state != BTC_READY && core.state != BTC_FAILED; ++i) pump(1);
+	CHECK("older Realtek parts retain ROM-zero fallback",
+	      core.state == BTC_READY && patch_calls == 1 && patch_rom == 0);
+	fake_rom_failure = 0;
+	fake_realtek = 0;
 	fake_realtek_v2 = 0;
 	btc_vendor_needs_security = NULL;
+	btc_vendor_requires_rom = NULL;
 	btc_vendor_patch = NULL;
 	full_controller = 0;
 }
