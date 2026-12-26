@@ -33,6 +33,7 @@ typedef struct btv_hci_bootstrap
     uint32_t started, changed;
     /* Vendor start-up, before Reset (BTV_VENDOR_*): Realtek patch download. */
     uint8_t vendor, rom_version, download_index, download_last, vendor_hci_version;
+    uint8_t security_id, security_checked;
     uint16_t manufacturer, hci_revision, lmp_subversion;
     const uint8_t *patch;
     uint32_t patch_bytes, patch_sent, patch_chunk;
@@ -44,7 +45,8 @@ enum btv_boot_vendor
     BTV_VENDOR_VERSION,     /* Read Local Version, to see whose chip it is */
     BTV_VENDOR_ROM,         /* Realtek: Read ROM Version (0xFC6D) */
     BTV_VENDOR_NEED_PATCH,  /* waiting for the owner: btv_hci_bootstrap_patch */
-    BTV_VENDOR_DOWNLOAD     /* Realtek: Download (0xFC20), 252 bytes a time */
+    BTV_VENDOR_DOWNLOAD,    /* Realtek: Download (0xFC20), 252 bytes a time */
+    BTV_VENDOR_SECURITY     /* Realtek v2: Read firmware security selector */
 };
 
 /* Ask the controller who made it before Reset, so that a Realtek chip can
@@ -55,6 +57,8 @@ int btv_hci_bootstrap_needs_patch(const btv_hci_bootstrap *boot,
                                   uint8_t *hci_version,
                                   uint16_t *hci_revision,
                                   uint16_t *lmp_subversion, uint8_t *rom);
+/* Start the v2 selector query while waiting for a patch. */
+int btv_hci_bootstrap_read_security(btv_hci_bootstrap *boot);
 /* The patch, which must stay valid until the bootstrap leaves the vendor
  * stages; NULL (or no bytes) goes on to Reset without one. */
 void btv_hci_bootstrap_patch(btv_hci_bootstrap *boot, const uint8_t *patch,

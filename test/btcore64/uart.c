@@ -118,7 +118,7 @@ static void realtek_checks(void)
     }
 }
 
-static void realtek_fragments(size_t patch_size)
+static void realtek_fragments(size_t patch_size, uint32_t delay)
 {
     static const uint8_t version[] = { 0x0e, 12, 1, 0x01, 0x10, 0,
                                        6, 0x0a, 0, 6, 0x5d, 0, 0x61, 0x87 };
@@ -150,12 +150,14 @@ static void realtek_fragments(size_t patch_size)
         uint8_t index = (uint8_t)(i < 128u ? i : ((i - 1u) % 127u) + 1u);
         if (i + 1 == fragments) index |= 0x80u;
         n = btv_hci_bootstrap_command(&boot, command, sizeof command);
+        now += delay;
         if (n != part + 4u || command[0] != 0x20 || command[1] != 0xfc ||
             command[2] != part + 1u || command[3] != index ||
             memcmp(command + 4, patch + at, part) != 0 ||
-            !btv_hci_bootstrap_sent(&boot, ++now)) break;
+            !btv_hci_bootstrap_sent(&boot, now)) break;
         done[6] = index;
-        if (btv_hci_bootstrap_event(&boot, done, sizeof done, ++now) != 1) break;
+        now += delay;
+        if (btv_hci_bootstrap_event(&boot, done, sizeof done, now) != 1) break;
         at += part;
     }
     CHECK("all firmware fragments have correct index and bytes", i == fragments && at == patch_size);
@@ -163,6 +165,163 @@ static void realtek_fragments(size_t patch_size)
           btv_hci_bootstrap_command(&boot, command, sizeof command) == 3 &&
           command[0] == 3 && command[1] == 0x0c);
     free(patch);
+}
+
+static void realtek_v2_checks(void)
+{
+    static const struct {
+        uint8_t hci, project, rom;
+        uint16_t revision, lmp;
+        const char *fw, *cfg;
+    } cases[] = {
+        { 0x0a,13,3,0x000c,0x8822,"rtl8822cu_fw","rtl8822cu_config" },
+        { 0x0c,36,0,0x000b,0x8851,"rtl8851bu_fw","rtl8851bu_config" },
+        { 0x0b,18,1,0x000a,0x8852,"rtl8852au_fw","rtl8852au_config" },
+        { 0x0b,20,0,0x000b,0x8852,"rtl8852bu_fw","rtl8852bu_config" },
+        { 0x0b,20,1,0x000b,0x8852,"rtl8852bu_fw","rtl8852bu_config" },
+        { 0x0c,25,0,0x000c,0x8852,"rtl8852cu_fw","rtl8852cu_config" },
+        { 0x0c,25,1,0x000c,0x8852,"rtl8852cu_fw","rtl8852cu_config" },
+        { 0x0c,47,0,0x0087,0x8852,"rtl8852btu_fw","rtl8852btu_config" }
+    };
+    unsigned int i;
+    for (i = 0; i < sizeof cases / sizeof cases[0]; ++i)
+    {
+        uint8_t project = 0, *fw, *cfg, *out;
+        int required = -1;
+        size_t fw_bytes = 0, cfg_bytes = 0, patch_bytes = 0, pos, part = 0, part_at = 0, n;
+        const char *name = btv_rtl_firmware_name(cases[i].hci, cases[i].revision,
+                                                  cases[i].lmp, &project, &required);
+        CHECK("v2 identity chooses its exact firmware", name && strcmp(name,cases[i].fw)==0 &&
+              project == cases[i].project && !required &&
+              btv_rtl_firmware_format(cases[i].hci,cases[i].revision,cases[i].lmp)==2);
+        CHECK("other HCI versions do not claim v2 device",
+              btv_rtl_firmware_format((uint8_t)(cases[i].hci+1),cases[i].revision,cases[i].lmp)==0);
+        fw=read_fixture(cases[i].fw,&fw_bytes); cfg=read_fixture(cases[i].cfg,&cfg_bytes);
+        CHECK("v2 firmware and config are available", fw && cfg);
+        if (!fw || !cfg) { free(fw); free(cfg); continue; }
+        out=malloc(fw_bytes+cfg_bytes);
+        CHECK("v2 output allocated", out != NULL);
+        if (!out) { free(fw); free(cfg); continue; }
+        pos=32; n=(size_t)fw[28] | ((size_t)fw[29]<<8);
+        while (n-- && pos+8 <= fw_bytes)
+        {
+            size_t len=(size_t)fw[pos+4] | ((size_t)fw[pos+5]<<8) |
+                       ((size_t)fw[pos+6]<<16) | ((size_t)fw[pos+7]<<24);
+            if (len > fw_bytes - pos - 8) break;
+            if (fw[pos] == cases[i].rom+1) { part = len; part_at = pos+8; break; }
+            pos += 8+len;
+        }
+        CHECK("v2 ROM section exists in the real fixture", part != 0);
+        CHECK("v2 patch is built from matching ROM data and config",
+              part && btv_rtl_build_patch_v2(fw,fw_bytes,cfg,cfg_bytes,cases[i].rom,
+                      cases[i].project,0,out,fw_bytes+cfg_bytes,&patch_bytes)==0 &&
+              patch_bytes==part+cfg_bytes && memcmp(out,fw+part_at,part)==0 &&
+              memcmp(out+part,cfg,cfg_bytes)==0);
+        patch_bytes = 999;
+        CHECK("wrong v2 project is rejected", btv_rtl_build_patch_v2(fw,fw_bytes,cfg,cfg_bytes,
+              cases[i].rom,(uint8_t)(cases[i].project+1),0,out,fw_bytes+cfg_bytes,&patch_bytes)==-5 && patch_bytes==999);
+        CHECK("unknown ROM is not sent another ROM's data", btv_rtl_build_patch_v2(fw,fw_bytes,cfg,cfg_bytes,
+              250,cases[i].project,0,out,fw_bytes+cfg_bytes,&patch_bytes)==-7 && patch_bytes==999);
+        if (strcmp(cases[i].fw,"rtl8852bu_fw") == 0)
+            CHECK("RTL8852BU ROM 3 does not receive an unrelated ROM section",
+                  btv_rtl_build_patch_v2(fw,fw_bytes,cfg,cfg_bytes,3,cases[i].project,
+                                         0,out,fw_bytes+cfg_bytes,&patch_bytes)==-7 && patch_bytes==999);
+        CHECK("secured controller cannot use a patch without its matching header",
+              btv_rtl_build_patch_v2(fw,fw_bytes,cfg,cfg_bytes,cases[i].rom,
+              cases[i].project,7,out,fw_bytes+cfg_bytes,&patch_bytes)==-7 && patch_bytes==999);
+        free(out); free(cfg); free(fw);
+    }
+    {
+        static const uint8_t synthetic[] = {
+            'R','T','B','T','C','o','r','e', 0,0,0,0,0,0,0,0, 3,0,0,0,
+            1,0,0,0, 26,0,0,0, 2,0,0,0,
+            1,5,0,0,3,0,0,0,'O','N','E', 1,1,0,0,3,0,0,0,'T','W','O',
+            2,0,0,0, 15,0,0,0, 1,0,0,0, 1,1,0,0,3,0,0,0,'D','U','M',
+            3,0,0,0, 26,0,0,0, 2,0,0,0,
+            1,0,7,0,3,0,0,0,'S','I','G', 1,0,8,0,3,0,0,0,'B','A','D',
+            0xff,20,1,0,0x51,4,0xfd,0x77
+        };
+        static const uint8_t cfg[] = { 'C' };
+        uint8_t out[64]; size_t n = 0;
+        CHECK("v2 fragments sort by priority and reverse equal-priority encounter order",
+              btv_rtl_build_patch_v2(synthetic,sizeof synthetic,cfg,sizeof cfg,0,20,0,
+                                     out,sizeof out,&n)==0 && n==10 && memcmp(out,"DUMTWOONEC",10)==0);
+        CHECK("v2 selects the matching security header",
+              btv_rtl_build_patch_v2(synthetic,sizeof synthetic,cfg,sizeof cfg,0,20,7,
+                                     out,sizeof out,&n)==0 && n==13 && memcmp(out,"SIGDUMTWOONEC",13)==0);
+        memset(out,0x5a,sizeof out); n=99;
+        CHECK("unknown v2 security selector does not publish a patch",
+              btv_rtl_build_patch_v2(synthetic,sizeof synthetic,cfg,sizeof cfg,0,20,9,
+                                     out,sizeof out,&n)==-7 && n==99 && out[0]==0x5a);
+        CHECK("too-small v2 output leaves its buffer and length intact",
+              btv_rtl_build_patch_v2(synthetic,sizeof synthetic,cfg,sizeof cfg,0,20,0,
+                                     out,3,&n)==-8 && n==99 && out[0]==0x5a);
+        {
+            uint8_t broken[sizeof synthetic];
+            memcpy(broken, synthetic, sizeof broken);
+            memset(broken+24, 0xff, 4);
+            CHECK("v2 section length outside the image is rejected",
+                  btv_rtl_build_patch_v2(broken,sizeof broken,cfg,sizeof cfg,0,20,0,
+                                         out,sizeof out,&n)==-6 && n==99 && out[0]==0x5a);
+            memcpy(broken, synthetic, sizeof broken);
+            memset(broken+36, 0xff, 4);
+            CHECK("v2 subsection length outside its section is rejected",
+                  btv_rtl_build_patch_v2(broken,sizeof broken,cfg,sizeof cfg,0,20,0,
+                                         out,sizeof out,&n)==-6 && n==99 && out[0]==0x5a);
+            memcpy(broken, synthetic, sizeof broken);
+            memset(broken+16, 0xff, 4);
+            CHECK("v2 impossible section count is rejected",
+                  btv_rtl_build_patch_v2(broken,sizeof broken,cfg,sizeof cfg,0,20,0,
+                                         out,sizeof out,&n)==-6 && n==99 && out[0]==0x5a);
+        }
+    }
+}
+
+static void realtek_v2_bootstrap(void)
+{
+    static const uint8_t version[] = {0x0e,12,1,1,0x10,0,0x0b,0x0b,0,0x0b,0x5d,0,0x52,0x88};
+    static const uint8_t rom[] = {0x0e,5,1,0x6d,0xfc,0,1};
+    static const uint8_t selector[] = {0x0e,6,1,0x61,0xfc,0,7,0};
+    static const uint8_t expected[] = {0x61,0xfc,5,0x10,0xa4,0x0d,0,0xb0};
+    btv_hci_bootstrap boot, failed;
+    uint8_t command[260], hci, rv;
+    uint16_t rev, sub;
+    btv_hci_bootstrap_start(&boot, 1, 0);
+    CHECK("v2 probe starts", btv_hci_bootstrap_vendor_probe(&boot));
+    CHECK("v2 version command", btv_hci_bootstrap_command(&boot,command,sizeof command)==3 && btv_hci_bootstrap_sent(&boot,2));
+    CHECK("v2 version reply", btv_hci_bootstrap_event(&boot,version,sizeof version,3)==1);
+    CHECK("v2 ROM command", btv_hci_bootstrap_command(&boot,command,sizeof command)==3 && btv_hci_bootstrap_sent(&boot,4));
+    CHECK("v2 ROM reply", btv_hci_bootstrap_event(&boot,rom,sizeof rom,5)==1 &&
+          btv_hci_bootstrap_needs_patch(&boot,&hci,&rev,&sub,&rv));
+    CHECK("v2 security query starts", btv_hci_bootstrap_read_security(&boot));
+    CHECK("v2 security query is encoded exactly",
+          btv_hci_bootstrap_command(&boot,command,sizeof command)==sizeof expected &&
+          memcmp(command,expected,sizeof expected)==0 && btv_hci_bootstrap_sent(&boot,6));
+    failed = boot;
+    {
+        uint8_t rejected[] = {0x0e,6,1,0x61,0xfc,1,0,0};
+        CHECK("failed v2 security query stops boot instead of guessing a selector",
+              btv_hci_bootstrap_event(&failed,rejected,sizeof rejected,7)<0 &&
+              failed.stage==BTV_BOOT_FAILED && failed.error==BTV_BOOT_CONTROLLER_ERROR);
+    }
+    failed = boot;
+    {
+        uint8_t short_reply[] = {0x0e,5,1,0x61,0xfc,0,7};
+        CHECK("truncated v2 selector reply stops boot",
+              btv_hci_bootstrap_event(&failed,short_reply,sizeof short_reply,7)<0 &&
+              failed.stage==BTV_BOOT_FAILED && failed.error==BTV_BOOT_BAD_EVENT);
+    }
+    CHECK("v2 selector reaches the firmware provider",
+          btv_hci_bootstrap_event(&boot,selector,sizeof selector,7)==1 && boot.security_checked &&
+          boot.security_id==7 && btv_hci_bootstrap_needs_patch(&boot,&hci,&rev,&sub,&rv));
+    {
+        static const uint8_t patch[] = {1,2,3};
+        failed = boot;
+        btv_hci_bootstrap_patch(&failed, patch, sizeof patch);
+        btv_hci_bootstrap_tick(&failed, 5007);
+        CHECK("long-patch allowance retains the inactivity timeout",
+              failed.stage == BTV_BOOT_FAILED && failed.error == BTV_BOOT_TIMEOUT);
+    }
 }
 
 /* Service_USB records for a conventional HCI interface, optionally with
@@ -386,7 +545,10 @@ int main(void)
     usb_checks();
     composite_usb_checks();
     realtek_checks();
-    realtek_fragments(252u);
-    realtek_fragments(252u * 130u + 7u);
+    realtek_v2_checks();
+    realtek_v2_bootstrap();
+    realtek_fragments(252u, 1u);
+    realtek_fragments(252u * 130u + 7u, 1u);
+    realtek_fragments(128081u + 6u, 40u);
     return check_summary("uart, usb and firmware");
 }

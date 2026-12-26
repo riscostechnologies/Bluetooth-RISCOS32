@@ -24,6 +24,9 @@
 const char *btv_rtl_firmware_name(uint8_t hci_version, uint16_t hci_revision,
                                   uint16_t lmp_subversion, uint8_t *project,
                                   int *required_config);
+/* 1 for the original format, 2 for RTBTCore, 0 for an unknown controller. */
+int btv_rtl_firmware_format(uint8_t hci_version, uint16_t hci_revision,
+                            uint16_t lmp_subversion);
 
 /* 0 and *patch_bytes set on success; negative when the file is not one the
  * chip can take (bad signature, wrong project, no section for this ROM
@@ -32,4 +35,8 @@ int btv_rtl_build_patch(const uint8_t *fw, size_t fw_bytes,
                         const uint8_t *cfg, size_t cfg_bytes,
                         uint8_t rom_version, uint8_t project,
                         uint8_t *out, size_t out_bytes, size_t *patch_bytes);
+int btv_rtl_build_patch_v2(const uint8_t *fw, size_t fw_bytes,
+                           const uint8_t *cfg, size_t cfg_bytes,
+                           uint8_t rom_version, uint8_t project, uint8_t security_id,
+                           uint8_t *out, size_t out_bytes, size_t *patch_bytes);
 #endif

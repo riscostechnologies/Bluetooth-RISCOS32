@@ -1,7 +1,7 @@
 # Bluetooth for RISC OS (32-bit)
 
 A Bluetooth host stack for 32-bit RISC OS 5 that works through a USB
-Bluetooth adapter or supported built-in radios. Version 1.12 (development).
+Bluetooth adapter or supported built-in radios. Version 1.13 (development).
 
 - **Audio:** plays the computer's sound through Bluetooth speakers and
   headphones (A2DP, SBC).
@@ -57,6 +57,15 @@ The USB firmware loader includes experimental matches for Realtek RTL8761A,
 RTL8723B, RTL8723D, RTL8821A, RTL8821C and RTL8822B, as well as RTL8761BU.
 Their supplied patch files and ROM-section selection pass host tests; these
 additional controllers have not yet been verified on RISC OS hardware.
+
+Experimental RTBTCore firmware support is also included for RTL8822CU,
+RTL8851BU, RTL8852AU, RTL8852BU, RTL8852CU and RTL8852BTU. The matching
+firmware and configuration files are supplied. The loader selects by HCI
+identity, ROM revision and the controller's security selector; a controller
+whose required ROM section or matching security header is absent is not sent
+an incompatible patch. These chipsets have not yet been tested on RISC OS.
+The included RTL8852BU firmware has sections for ROM versions 0 and 1;
+other revisions need a matching redistributable firmware file.
 
 Older cached keyboard layouts that contain modifiers but no recognised keys
 are read again without removing the bond. Existing ordinary keyboard and mouse

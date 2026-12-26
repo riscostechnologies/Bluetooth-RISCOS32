@@ -59,13 +59,45 @@ notices are retained in those files.
 ## Realtek Bluetooth firmware (Realtek redistribution licence)
 
 The firmware and config files named `rtl8761bu_*`, `rtl8761a_*`,
-`rtl8723b_*`, `rtl8723d_*`, `rtl8821a_*`, `rtl8821c_*` and `rtl8822b_*`
+`rtl8723b_*`, `rtl8723d_*`, `rtl8821a_*`, `rtl8821c_*`, `rtl8822b_*`,
+`rtl8822cu_*`, `rtl8851bu_*`, `rtl8852au_*`, `rtl8852bu_*`, `rtl8852cu_*`
+and `rtl8852btu_*`
 under `desktop/firmware/` are unmodified Realtek patch files from the
 linux-firmware repository (`rtl_bt/`). Config aliases are included as
 copies of their original target files. Copyright (c) 2010 Realtek
 Semiconductor Corporation; redistributable in binary form under the terms in
 `desktop/firmware/Licence`, which ship with them. They are not covered by
 `LICENSE`.
+
+The installed `rtl8852cu_fw` is an unmodified copy of the upstream
+`rtl8852cu_fw_v2.bin` (the local name matches its config-file prefix).
+
+## FreeBSD rtlbtfw (BSD-2-Clause)
+
+The Realtek RTBTCore format and controller-identification support uses
+[FreeBSD rtlbtfw](https://cgit.freebsd.org/src/tree/usr.sbin/bluetooth/rtlbtfw)
+as a reference. Copyright (c) 2013 Adrian Chadd; 2019 Vladimir Kondratyev;
+2023 Future Crew LLC. All rights reserved.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are met:
+
+1. Redistributions of source code must retain the above copyright notice,
+   this list of conditions and the following disclaimer.
+2. Redistributions in binary form must reproduce the above copyright notice,
+   this list of conditions and the following disclaimer in the documentation
+   and/or other materials provided with the distribution.
+
+THIS SOFTWARE IS PROVIDED BY THE AUTHOR AND CONTRIBUTORS ``AS IS'' AND ANY
+EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
+WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+DISCLAIMED. IN NO EVENT SHALL THE AUTHOR OR CONTRIBUTORS BE LIABLE FOR ANY
+DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES
+(INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES;
+LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON
+ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+(INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
+SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ## Modules not in this repository
 

@@ -51,6 +51,7 @@ static void send_event(const uint8_t *event, unsigned int length)
  * the replies of the right size (a BCM4345C0's, HCI 9), not a bare status. */
 static int full_controller;
 static int fake_realtek;
+static int fake_realtek_v2;
 
 static unsigned int boot_reply(uint16_t opcode, uint8_t *e)
 {
@@ -68,8 +69,11 @@ static unsigned int boot_reply(uint16_t opcode, uint8_t *e)
 	             e[10] = 0x31; e[11] = 0x01; e[12] = 0x19; e[13] = 0x61;
 	             if (fake_realtek) { e[6] = 6; e[7] = 10; e[8] = 0;
 	                 e[10] = 0x5d; e[11] = 0; e[12] = 0x61; e[13] = 0x87; }
+	             if (fake_realtek_v2) { e[6] = 11; e[7] = 11; e[8] = 0;
+	                 e[10] = 0x5d; e[11] = 0; e[12] = 0x52; e[13] = 0x88; }
 	             break;
 	case 0xfc6d: n = 7; e[6] = 2; break;
+	case 0xfc61: n = 8; e[6] = 7; e[7] = 0; break;
 	case 0x1002: n = 70; break;
 	case 0x2002: n = 9; e[6] = 0xfb; e[7] = 0x00; e[8] = 8; break;  /* LE buffer */
 	default: break;
@@ -191,7 +195,7 @@ int btv_host_bridge_cancel(uint32_t ticket, uint32_t *windows_error)
 
 /* What rides on the links is not under test. */
 static char adapter_hci_note[96], adapter_revision_note[96];
-static uint8_t patch_hci_version, patch_rom;
+static uint8_t patch_hci_version, patch_rom, patch_security;
 static uint16_t patch_revision, patch_lmp;
 static unsigned int patch_calls;
 void btv_host_bridge_note(const char *a, const char *b)
@@ -204,13 +208,15 @@ void btv_host_bridge_note(const char *a, const char *b)
 }
 
 static const uint8_t *no_vendor_patch(uint8_t version, uint16_t revision, uint16_t subversion,
-				      uint8_t rom, uint32_t *bytes)
+				      uint8_t rom, uint8_t security_id, uint32_t *bytes)
 {
 	patch_hci_version = version; patch_revision = revision;
-	patch_lmp = subversion; patch_rom = rom; ++patch_calls;
+	patch_lmp = subversion; patch_rom = rom; patch_security = security_id; ++patch_calls;
 	*bytes = 0;
 	return NULL;
 }
+static int v2_needs_security(uint8_t version, uint16_t revision, uint16_t subversion)
+{ return version == 11 && revision == 11 && subversion == 0x8852; }
 void btc_l2cap_link_closed(btc_core *c, uint8_t l) { (void)c; (void)l; }
 void btc_l2cap_receive(btc_core *c, uint8_t l, const uint8_t *p, size_t n)
 { (void)c; (void)l; (void)p; (void)n; }
@@ -1497,13 +1503,26 @@ static void adapter_identification(void)
 	sent_count = queue_head = queue_tail = 0;
 	patch_calls = 0;
 	fake_realtek = 1;
+	btc_vendor_needs_security = v2_needs_security;
 	CHECK("a Realtek controller starts probing", btc_start(&core, (struct btc_profiles *)profiles_storage,
 	                                                         &completion, clock_ms));
 	for (i = 0; i < 300 && core.state != BTC_READY && core.state != BTC_FAILED; ++i) pump(1);
 	CHECK("complete Realtek identity reaches patch provider", patch_calls == 1 && patch_hci_version == 6 &&
 	      patch_revision == 10 && patch_lmp == 0x8761 && patch_rom == 2);
 	CHECK("a missing optional patch still allows normal boot", core.state == BTC_READY);
+	CHECK("v1 Realtek does not receive the v2 selector query", opcode_of(2) == 0x0c03);
 	fake_realtek = 0;
+	memset(sent, 0, sizeof sent);
+	sent_count = queue_head = queue_tail = 0;
+	patch_calls = 0; fake_realtek_v2 = 1;
+	CHECK("a v2 Realtek controller starts probing", btc_start(&core, (struct btc_profiles *)profiles_storage,
+	                                                            &completion, clock_ms));
+	for (i = 0; i < 300 && core.state != BTC_READY && core.state != BTC_FAILED; ++i) pump(1);
+	CHECK("v2 selector query precedes the firmware provider", core.state == BTC_READY && patch_calls == 1 &&
+	      patch_hci_version == 11 && patch_revision == 11 && patch_lmp == 0x8852 &&
+	      patch_rom == 2 && patch_security == 7 && opcode_of(2) == 0xfc61);
+	fake_realtek_v2 = 0;
+	btc_vendor_needs_security = NULL;
 	btc_vendor_patch = NULL;
 	full_controller = 0;
 }

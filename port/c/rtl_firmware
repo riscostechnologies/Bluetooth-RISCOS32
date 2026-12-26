@@ -1,10 +1,14 @@
 /* SPDX-License-Identifier: BSD-2-Clause
- * Copyright (C) RISC OS Technologies 2026 */
+ * Copyright (C) RISC OS Technologies 2026
+ * Portions based on FreeBSD rtlbtfw:
+ * Copyright (c) 2013 Adrian Chadd, 2019 Vladimir Kondratyev,
+ * and 2023 Future Crew LLC. See THIRD-PARTY-NOTICES.md. */
 /*******************************************************************
  * File:        rtl_firmware
- * Purpose:     Realtek epatch (v1, "Realtech") parsing: see h/rtl_firmware.
+ * Purpose:     Realtek epatch parsing: see h/rtl_firmware.
  * Reference:   Linux drivers/bluetooth/btrtl.c, rtlbt_parse_firmware()
  *              and rtl_download_firmware() (format and sequence only).
+ *              FreeBSD rtlbtfw, RTBTCore structure and controller identities.
  *******************************************************************/
 #include "rtl_firmware.h"
 #include <string.h>
@@ -20,40 +24,60 @@ static uint32_t get32(const uint8_t *p)
            ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
 }
 
-const char *btv_rtl_firmware_name(uint8_t hci_version, uint16_t hci_revision,
-                                  uint16_t lmp_subversion, uint8_t *project,
-                                  int *required_config)
+typedef struct rtl_device
 {
-    /* USB controllers using the v1 epatch format.  A zero version preserves
-     * the existing RTL8761BU match for boards already supported by 1.06.
-     * Other entries require the complete HCI identity to match. */
-    static const struct
-    {
-        uint16_t lmp, revision;
-        uint8_t hci, project, config;
-        const char *firmware;
-    } devices[] = {
-        { 0x8761u, 0x000bu, 0,    14, 0, "rtl8761bu_fw" },
-        { 0x8761u, 0x000au, 0x06,  3, 0, "rtl8761a_fw" },
-        { 0x8723u, 0x000bu, 0x06,  1, 0, "rtl8723b_fw" },
-        { 0x8723u, 0x000du, 0x08,  9, 1, "rtl8723d_fw" },
-        { 0x8821u, 0x000au, 0x06,  2, 0, "rtl8821a_fw" },
-        { 0x8821u, 0x000cu, 0x08, 10, 0, "rtl8821c_fw" },
-        { 0x8822u, 0x000bu, 0x07,  8, 1, "rtl8822b_fw" }
+    uint16_t lmp, revision;
+    uint8_t hci, project, config, format;
+    const char *firmware;
+} rtl_device;
+
+static const rtl_device *rtl_find(uint8_t hci_version, uint16_t hci_revision,
+                                  uint16_t lmp_subversion)
+{
+    /* Zero HCI version preserves the established RTL8761BU match. */
+    static const rtl_device devices[] = {
+        { 0x8761u, 0x000bu, 0,    14, 0, 1, "rtl8761bu_fw" },
+        { 0x8761u, 0x000au, 0x06,  3, 0, 1, "rtl8761a_fw" },
+        { 0x8723u, 0x000bu, 0x06,  1, 0, 1, "rtl8723b_fw" },
+        { 0x8723u, 0x000du, 0x08,  9, 1, 1, "rtl8723d_fw" },
+        { 0x8821u, 0x000au, 0x06,  2, 0, 1, "rtl8821a_fw" },
+        { 0x8821u, 0x000cu, 0x08, 10, 0, 1, "rtl8821c_fw" },
+        { 0x8822u, 0x000bu, 0x07,  8, 1, 1, "rtl8822b_fw" },
+        { 0x8822u, 0x000cu, 0x0a, 13, 0, 2, "rtl8822cu_fw" },
+        { 0x8851u, 0x000bu, 0x0c, 36, 0, 2, "rtl8851bu_fw" },
+        { 0x8852u, 0x000au, 0x0b, 18, 0, 2, "rtl8852au_fw" },
+        { 0x8852u, 0x000bu, 0x0b, 20, 0, 2, "rtl8852bu_fw" },
+        { 0x8852u, 0x000cu, 0x0c, 25, 0, 2, "rtl8852cu_fw" },
+        { 0x8852u, 0x0087u, 0x0c, 47, 0, 2, "rtl8852btu_fw" }
     };
     unsigned int i;
-    if (project == NULL || required_config == NULL) return NULL;
     for (i = 0; i < sizeof(devices) / sizeof(devices[0]); ++i)
     {
         if (devices[i].lmp != lmp_subversion ||
             devices[i].revision != hci_revision ||
             (devices[i].hci != 0 && devices[i].hci != hci_version))
             continue;
-        *project = devices[i].project;
-        *required_config = devices[i].config;
-        return devices[i].firmware;
+        return &devices[i];
     }
     return NULL;
+}
+
+const char *btv_rtl_firmware_name(uint8_t hci_version, uint16_t hci_revision,
+                                  uint16_t lmp_subversion, uint8_t *project,
+                                  int *required_config)
+{
+    const rtl_device *device = rtl_find(hci_version, hci_revision, lmp_subversion);
+    if (device == NULL || project == NULL || required_config == NULL) return NULL;
+    *project = device->project;
+    *required_config = device->config;
+    return device->firmware;
+}
+
+int btv_rtl_firmware_format(uint8_t hci_version, uint16_t hci_revision,
+                            uint16_t lmp_subversion)
+{
+    const rtl_device *device = rtl_find(hci_version, hci_revision, lmp_subversion);
+    return device == NULL ? 0 : device->format;
 }
 
 int btv_rtl_build_patch(const uint8_t *fw, size_t fw_bytes,
@@ -103,5 +127,136 @@ int btv_rtl_build_patch(const uint8_t *fw, size_t fw_bytes,
     memcpy(out + length - 4, fw + 8, 4);          /* the firmware version */
     if (cfg != NULL && cfg_bytes != 0) memcpy(out + length, cfg, cfg_bytes);
     *patch_bytes = length + cfg_bytes;
+    return 0;
+}
+
+/* RTBTCore layout and selection are described by FreeBSD's rtlbtfw. The
+ * controller's security selector is used only to choose its matching header;
+ * the payload itself is passed through unchanged for the controller to check. */
+typedef struct rtl_v2_scan
+{
+    size_t total, best_at, best_size;
+    uint8_t priorities[32];
+    int payload, security, best;
+} rtl_v2_scan;
+
+static int rtl_v2_scan_sections(const uint8_t *fw, size_t limit, uint32_t sections,
+                                uint8_t rom, uint8_t security_id, int priority,
+                                size_t before, rtl_v2_scan *scan)
+{
+    size_t at = 20, end;
+    uint32_t s;
+    for (s = 0; s < sections; ++s)
+    {
+        uint32_t opcode, length;
+        unsigned int count, j;
+        if (at > limit || limit - at < 8) return -6;
+        opcode = get32(fw + at); length = get32(fw + at + 4); at += 8;
+        if (length > limit - at) return -6;
+        end = at + length;
+        if (opcode >= 1 && opcode <= 3)
+        {
+            if (end - at < 4) return -6;
+            count = get16(fw + at); at += 4;
+            if (count > (end - at) / 8u) return -6;
+            for (j = 0; j < count; ++j)
+            {
+                unsigned int eco, rank, selector;
+                uint32_t part;
+                size_t body;
+                if (end - at < 8) return -6;
+                eco = fw[at]; rank = fw[at + 1]; selector = fw[at + 2];
+                part = get32(fw + at + 4); at += 8; body = at;
+                if (part > end - at) return -6;
+                if (eco == (unsigned int)rom + 1u && part != 0 &&
+                    (opcode != 3 || (security_id != 0 && selector == security_id)))
+                {
+                    if (priority < 0)
+                    {
+                        if ((size_t)part > (size_t)-1 - scan->total) return -8;
+                        scan->total += part;
+                        scan->priorities[rank >> 3] |= (uint8_t)(1u << (rank & 7u));
+                        if (opcode == 3) scan->security = 1;
+                        else scan->payload = 1;
+                    }
+                    else if (rank == (unsigned int)priority && body < before &&
+                             (!scan->best || body > scan->best_at))
+                    {
+                        scan->best = 1;
+                        scan->best_at = body;
+                        scan->best_size = part;
+                    }
+                }
+                at += part;
+            }
+        }
+        at = end;
+    }
+    return 0;
+}
+
+int btv_rtl_build_patch_v2(const uint8_t *fw, size_t fw_bytes,
+                           const uint8_t *cfg, size_t cfg_bytes,
+                           uint8_t rom_version, uint8_t project, uint8_t security_id,
+                           uint8_t *out, size_t out_bytes, size_t *patch_bytes)
+{
+    static const uint8_t signature[8] = { 'R','T','B','T','C','o','r','e' };
+    static const uint8_t extension[4] = { 0x51, 0x04, 0xfd, 0x77 };
+    rtl_v2_scan scan, choice;
+    size_t p, footer = 0, written = 0, before;
+    uint32_t sections;
+    unsigned int rank;
+    int result, found = 0;
+    if (fw == NULL || out == NULL || patch_bytes == NULL ||
+        (cfg == NULL && cfg_bytes != 0) || fw_bytes < 27u) return -1;
+    if (memcmp(fw, signature, 8) != 0) return -2;
+    if (memcmp(fw + fw_bytes - 4, extension, 4) != 0) return -3;
+    p = fw_bytes - 4;
+    while (p > 20)
+    {
+        unsigned int op = fw[--p], len;
+        if (op == 0xff) break;
+        if (p <= 20) return -4;
+        len = fw[--p];
+        if (len == 0 || len > p - 20) return -4;
+        p -= len;
+        if (op == 0 && len == 1)
+        {
+            if (fw[p] != project) return -5;
+            footer = p;
+            found = 1;
+            break;
+        }
+    }
+    if (!found) return -5;
+    sections = get32(fw + 16);
+    if (sections == 0 || sections > (footer - 20) / 8u) return -6;
+    memset(&scan, 0, sizeof scan);
+    result = rtl_v2_scan_sections(fw, footer, sections, rom_version, security_id,
+                                  -1, 0, &scan);
+    if (result != 0) return result;
+    if (!scan.payload || (security_id != 0 && !scan.security)) return -7;
+    if (scan.total > out_bytes || cfg_bytes > out_bytes - scan.total) return -8;
+    /* Ascending priority; equal-priority pieces follow rtlbtfw's reverse
+     * encounter order. Multiple passes avoid a fixed number-of-pieces limit. */
+    for (rank = 0; rank < 256u; ++rank)
+    {
+        if (!(scan.priorities[rank >> 3] & (1u << (rank & 7u)))) continue;
+        before = footer;
+        for (;;)
+        {
+            memset(&choice, 0, sizeof choice);
+            result = rtl_v2_scan_sections(fw, footer, sections, rom_version,
+                                          security_id, (int)rank, before, &choice);
+            if (result != 0) return result;
+            if (!choice.best) break;
+            memcpy(out + written, fw + choice.best_at, choice.best_size);
+            written += choice.best_size;
+            before = choice.best_at;
+        }
+    }
+    if (written != scan.total) return -6;
+    if (cfg != NULL && cfg_bytes != 0) memcpy(out + written, cfg, cfg_bytes);
+    *patch_bytes = written + cfg_bytes;
     return 0;
 }

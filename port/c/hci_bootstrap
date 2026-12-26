@@ -75,8 +75,13 @@ void btv_hci_bootstrap_start(btv_hci_bootstrap *boot, uint32_t now, int power_up
 
 void btv_hci_bootstrap_tick(btv_hci_bootstrap *boot, uint32_t now)
 {
+    /* Large vendor patches can require hundreds of acknowledged transfers.
+     * Keep the five-second inactivity limit, but allow the whole download
+     * enough time on slower machines. */
+    uint32_t total_limit = boot->patch_bytes != 0 ? 300000u : 30000u;
     if (boot->stage < BTV_BOOT_DISCOVERED &&
-        ((uint32_t)(now - boot->changed) >= 5000u || (uint32_t)(now - boot->started) >= 30000u))
+        ((uint32_t)(now - boot->changed) >= 5000u ||
+         (uint32_t)(now - boot->started) >= total_limit))
         fail(boot, BTV_BOOT_TIMEOUT, 0);
 }
 
@@ -120,6 +125,14 @@ int btv_hci_bootstrap_needs_patch(const btv_hci_bootstrap *boot,
     return 1;
 }
 
+int btv_hci_bootstrap_read_security(btv_hci_bootstrap *boot)
+{
+    if (boot->vendor != BTV_VENDOR_NEED_PATCH || boot->security_checked || boot->awaiting)
+        return 0;
+    boot->vendor = BTV_VENDOR_SECURITY;
+    return 1;
+}
+
 void btv_hci_bootstrap_patch(btv_hci_bootstrap *boot, const uint8_t *patch,
                              uint32_t bytes)
 {
@@ -144,6 +157,11 @@ static size_t vendor_command(const btv_hci_bootstrap *boot, uint8_t *output,
         return btv_hci_command(output, capacity, 0x1001u, NULL, 0);
     if (boot->vendor == BTV_VENDOR_ROM)
         return btv_hci_command(output, capacity, 0xfc6du, NULL, 0);
+    if (boot->vendor == BTV_VENDOR_SECURITY)
+    {
+        static const uint8_t selector[] = { 0x10, 0xa4, 0x0d, 0x00, 0xb0 };
+        return btv_hci_command(output, capacity, 0xfc61u, selector, sizeof selector);
+    }
     if (boot->vendor != BTV_VENDOR_DOWNLOAD) return 0;
     /* As Linux: fragments = bytes / 252 + 1, the last holds bytes % 252. */
     n = 252u;
@@ -187,7 +205,8 @@ static int vendor_event(btv_hci_bootstrap *boot, const uint8_t *packet,
                         uint32_t now)
 {
     uint16_t expected = boot->vendor == BTV_VENDOR_VERSION ? 0x1001u :
-                        boot->vendor == BTV_VENDOR_ROM ? 0xfc6du : 0xfc20u;
+                        boot->vendor == BTV_VENDOR_ROM ? 0xfc6du :
+                        boot->vendor == BTV_VENDOR_SECURITY ? 0xfc61u : 0xfc20u;
     if (!boot->awaiting || opcode != expected) return 0;
     if (packet[0] == 0x0f && status == 0) return 0;
     boot->awaiting = 0;
@@ -212,6 +231,13 @@ static int vendor_event(btv_hci_bootstrap *boot, const uint8_t *packet,
         /* Older parts have no ROM version: zero, as Linux takes it. */
         boot->rom_version = packet[0] == 0x0e && status == 0 && bytes >= 7
                             ? packet[6] : 0;
+        boot->vendor = BTV_VENDOR_NEED_PATCH;
+        return 1;
+    case BTV_VENDOR_SECURITY:
+        if (packet[0] != 0x0e || status != 0 || bytes != 8)
+            return fail(boot, status ? BTV_BOOT_CONTROLLER_ERROR : BTV_BOOT_BAD_EVENT, status);
+        boot->security_id = packet[6];
+        boot->security_checked = 1;
         boot->vendor = BTV_VENDOR_NEED_PATCH;
         return 1;
     case BTV_VENDOR_DOWNLOAD:
