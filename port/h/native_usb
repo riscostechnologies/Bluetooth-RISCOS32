@@ -73,10 +73,15 @@ typedef struct btv_native_usb
     uint8_t opened;
     uint8_t async_control;
     uint8_t removed;
+    /* A timed-out control still owns its payload until USBDriver completes. */
+    uint8_t quarantined;
 } btv_native_usb;
 
 /* Discovery copies provider-owned data before releasing every service record.
  * Open is transactional and retains no caller pointer. */
+/* Reap timed-out requests without blocking; zero means the workspace is
+ * still owned by USBDriver and must not be reused or unloaded. */
+int btv_native_usb_reap(btv_native_usb *transport);
 int btv_native_usb_inspect(btv_native_usb *transport);
 int btv_native_usb_open(btv_native_usb *transport);
 int btv_native_usb_voice(btv_native_usb *transport, uint8_t alternate);

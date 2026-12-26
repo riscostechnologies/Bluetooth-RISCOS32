@@ -504,6 +504,53 @@ static int find_alternate(const btv_native_usb *transport, uint8_t alternate,
     return found && valid;
 }
 
+/* After a bounded close, leave each outstanding request and its payload in
+ * place. A later foreground inspect/finalisation can reap terminal requests;
+ * a device-death service invalidates all provider pointers instead. */
+int btv_native_usb_reap(btv_native_usb *transport)
+{
+    unsigned int index;
+    int active = 0;
+    if (transport == NULL) return 0;
+    if (!transport->quarantined) return 1;
+    if (transport->removed)
+    {
+        transport->quarantined = 0;
+        return 1;
+    }
+    for (index = 0; index < BTV_NATIVE_USB_TICKETS; ++index)
+    {
+        btv_native_usb_ticket *ticket = &transport->tickets[index];
+        uint8_t status;
+        if (ticket->control_status == NULL) continue;
+        status = *ticket->control_status;
+        if (status == USB_STATUS_PENDING || status == USB_STATUS_NAK ||
+            status == USB_STATUS_RETRY ||
+            !release_control(transport->device.name, ticket->control_status))
+            active = 1;
+        else
+            memset(ticket, 0, sizeof(*ticket));
+        if (transport->removed) break;
+    }
+    if (!transport->removed && transport->close_status != NULL)
+    {
+        uint8_t status = *transport->close_status;
+        if (status == USB_STATUS_PENDING || status == USB_STATUS_NAK ||
+            status == USB_STATUS_RETRY ||
+            !release_control(transport->device.name, transport->close_status))
+            active = 1;
+        else
+            transport->close_status = NULL;
+    }
+    if (transport->removed) active = 0;
+    if (!active)
+    {
+        transport->quarantined = 0;
+        if (!transport->opened) transport->devicefs_handle = 0;
+    }
+    return !active;
+}
+
 int btv_native_usb_inspect(btv_native_usb *transport)
 {
     /* btv_native_usb holds every ticket's copied payload and is far larger
@@ -513,7 +560,7 @@ int btv_native_usb_inspect(btv_native_usb *transport)
     uint8_t async_control;
     unsigned int size;
     int found, valid;
-    if (transport == NULL || transport->opened) return 0;
+    if (transport == NULL || transport->opened || !btv_native_usb_reap(transport)) return 0;
     async_control = 0;
     if (!service_connected(&answer)) return 0;
     found = 0;
@@ -623,7 +670,7 @@ int btv_native_usb_open(btv_native_usb *transport)
     unsigned int size;
     int opened, valid;
     if (transport == NULL || !transport->detected || transport->opened ||
-        transport->removed || !transport->async_control)
+        transport->removed || transport->quarantined || !transport->async_control)
         return 0;
     if (open_selected(transport)) return 1;
     initial = transport->device;
@@ -1090,13 +1137,19 @@ static int close_links(btv_native_usb *transport)
             {
                 if (centiseconds() - transport->close_started < CLOSE_CONTROL_CS)
                     return BTV_HOST_BRIDGE_PENDING;
-                /* Never release an active request; abandon this link. */
+                /* Keep its payload and status alive. Do not send another
+                 * disconnect through the same pending default pipe. */
                 transport->link_open[transport->close_link] = 0;
-                transport->close_phase = CLOSE_START;
-                continue;
+                transport->quarantined = 1;
+                transport->close_phase = CLOSE_STREAMS;
+                return BTV_HOST_BRIDGE_OK;
             }
-            (void)release_control(transport->device.name,
-                                  transport->close_status);
+            if (!release_control(transport->device.name, transport->close_status))
+            {
+                transport->quarantined = 1;
+                transport->close_phase = CLOSE_STREAMS;
+                return BTV_HOST_BRIDGE_OK;
+            }
             transport->close_status = NULL;
             transport->close_started = centiseconds();
             transport->close_phase = status == USB_STATUS_COMPLETE ?
@@ -1191,17 +1244,16 @@ int btv_native_usb_close(btv_native_usb *transport)
         }
         memset(ticket, 0, sizeof(*ticket));
     }
-    /* Never wait for ever, and never leave the streams open: after a few
-     * seconds of polls a control request that has not finished is
-     * abandoned (its status word is USBDriver's, so it is only forgotten),
-     * and any failure below still closes the DeviceFS handles. Leaving
-     * them open stranded the adapter until the machine was restarted. */
+    /* Keep close bounded, but retain every unfinished control payload.
+     * The streams can close while the provider finishes the request; the
+     * quarantined workspace cannot be reused or unloaded until it does. */
     ++transport->close_polls;
     if (active)
     {
         if (transport->close_polls < CLOSE_POLL_LIMIT)
             return BTV_HOST_BRIDGE_PENDING;
-        memset(transport->tickets, 0, sizeof(transport->tickets));
+        transport->quarantined = 1;
+        transport->close_phase = CLOSE_STREAMS;
     }
     if (!transport->removed && transport->close_phase != CLOSE_STREAMS)
     {
@@ -1209,6 +1261,8 @@ int btv_native_usb_close(btv_native_usb *transport)
         if (result == BTV_HOST_BRIDGE_PENDING &&
             transport->close_polls < CLOSE_POLL_LIMIT)
             return result;
+        if (result == BTV_HOST_BRIDGE_PENDING && transport->close_status != NULL)
+            transport->quarantined = 1;
         if (result != BTV_HOST_BRIDGE_OK) close_error = result;
     }
     if (!transport->removed &&
@@ -1224,7 +1278,7 @@ int btv_native_usb_close(btv_native_usb *transport)
     transport->event_handle = 0;
     transport->acl_in_handle = 0;
     transport->acl_out_handle = 0;
-    transport->devicefs_handle = 0;
+    if (!transport->quarantined) transport->devicefs_handle = 0;
     transport->acl_in_stream = 0;
     transport->opened = 0;
     transport->close_polls = 0;
@@ -1240,16 +1294,22 @@ void btv_native_usb_device_dead(btv_native_usb *transport,
     unsigned int index;
     if (transport == NULL || !transport->detected) return;
     trace_note(transport, 0xDD, service, handle);
-    /* Service_DeviceDead names the device that went (R3), or gives 0 when
-     * a whole DeviceFS registration went; USBDriver issues the named form
-     * for each device it drops. Anything else is somebody else's. */
-    if (service == 0x79 &&
-        (name == NULL || strncmp(name, transport->device.name,
-                                 sizeof(transport->device.name)) != 0))
-        return;
+    /* Service_DeviceDead R2 is the DeviceFS parent handle, or zero for
+     * all parents. R3 names one device, or is null when the parent died. */
+    if (service == 0x79 && handle != 0)
+    {
+        if (transport->devicefs_handle != 0 && handle != transport->devicefs_handle)
+            return;
+        if (name != NULL && strncmp(name, transport->device.name,
+                                    sizeof(transport->device.name)) != 0)
+            return;
+        if (name == NULL && transport->devicefs_handle == 0)
+            return; /* no parent handle with which to identify this service */
+    }
     trace_note(transport, 0xDE, service, handle);
     transport->removed = 1;
     transport->detected = 0;
+    transport->devicefs_handle = 0;
     transport->acl_in_stream = 0;
     transport->sco_in_stream = 0;
     transport->event_handle = 0;
@@ -1259,4 +1319,6 @@ void btv_native_usb_device_dead(btv_native_usb *transport,
     transport->sco_out_handle = 0;
     for (index = 0; index < BTV_NATIVE_USB_TICKETS; ++index)
         transport->tickets[index].control_status = NULL;
+    transport->close_status = NULL;
+    transport->quarantined = 0;
 }

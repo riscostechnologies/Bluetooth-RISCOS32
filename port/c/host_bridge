@@ -379,11 +379,16 @@ uint32_t btv_host_bridge_trace(uint8_t *output, uint32_t capacity)
     return bytes;
 }
 
+int btv_host_bridge_can_unload(void)
+{
+    return !native_backend.opened && btv_native_usb_reap(&native_backend);
+}
+
 void btv_host_bridge_device_dead(uint32_t service, uint32_t handle,
                                   const char *name)
 {
-    if (selected_backend == BRIDGE_NATIVE)
-        btv_native_usb_device_dead(&native_backend, service, handle, name);
+    /* A timed-out native request may still exist after switching to UART. */
+    btv_native_usb_device_dead(&native_backend, service, handle, name);
 }
 
 /* ---- 64-bit core interface additions ------------------------------- */

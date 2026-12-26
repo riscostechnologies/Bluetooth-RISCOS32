@@ -59,6 +59,7 @@ static int devicefs_handle(const char *device, int stream, uint32_t *owner, uint
     if (!strcmp(device,"USB1") && ++first_handles + 3 == fail_stage) return 0;
     *owner = 1; *result = (uint32_t)stream; return 1;
 }
+int btv_native_usb_reap(btv_native_usb *t) { (void)t; return 1; }
 static int service_connected(uint8_t **out) { *out = n_nodes ? nodes[0] : NULL; return service_ok; }
 static int free_service_record(uint8_t *p) { (void)p; freed++; return freed != fail_free; }
 static int supports_async_control(const char *name) { return !strcmp(name, "USB2") || (usb1_async && !strcmp(name,"USB1")); }
@@ -304,3 +305,142 @@ Path(sys.argv[2]).write_text(pre+provider+post)
 PYTEST
 gcc $CF -std=c99 "$O/vendor-provider.c" $(src rtl_firmware) -o "$O/vendor-provider"
 "$O/vendor-provider"
+
+# Run the real native close/reap and module-finalisation logic with a fake
+# USBDriver. Pending control payloads must outlive a bounded close.
+python3 - "$B" "$O/native-lifetime.c" <<'PYTEST'
+from pathlib import Path
+import sys
+base=Path(sys.argv[1])
+usb=(base/'port/c/native_usb').read_text()
+host=(base/'port/c/host_bridge').read_text()
+module=(base/'port/c/module').read_text()
+reap=usb[usb.index('int btv_native_usb_reap('):usb.index('static int open_selected(')]
+close=usb[usb.index('static int close_links('):]
+bridge=host[host.index('int btv_host_bridge_can_unload('):host.index('/* ---- 64-bit core interface additions')]
+final=module[module.index('_kernel_oserror *Mod_Final('):module.index('void Mod_Service(')]
+pre=r'''
+#include <assert.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+#include "native_usb.h"
+#define CLOSE_START 0u
+#define CLOSE_CONTROL 1u
+#define CLOSE_EVENT 2u
+#define CLOSE_STREAMS 3u
+#define CLOSE_CONTROL_CS 100u
+#define CLOSE_DISCONNECT_CS 300u
+#define USB_STATUS_PENDING 0u
+#define USB_STATUS_COMPLETE 1u
+#define USB_STATUS_NAK 2u
+#define USB_STATUS_STALL 3u
+#define USB_STATUS_RETRY 4u
+#define USB_STATUS_TIMEOUT 5u
+#define USB_STATUS_INACTIVE 6u
+static btv_native_usb native_backend;
+static uint32_t fake_time;
+static int closed, releases, fail_release, submissions, final_calls, enumerations;
+static volatile uint8_t disconnect_status;
+static int service_connected(uint8_t **p) {++enumerations;*p=NULL;return 0;}
+static int free_service_record(uint8_t *p) {(void)p;return 1;}
+static int supports_async_control(const char *p) {(void)p;return 1;}
+static void trace_note(btv_native_usb *t,uint8_t c,uint32_t a,uint32_t b)
+{ (void)t;(void)c;(void)a;(void)b; }
+static int release_control(const char *d,volatile uint8_t *s)
+{ (void)d;(void)s; ++releases; if (fail_release) {--fail_release;return 0;} return 1; }
+static int control_submit(const btv_usb_device *d,uint8_t *data,uint32_t n,volatile uint8_t **s)
+{ (void)d; assert(n==6 && data[0]==6); ++submissions; *s=&disconnect_status; return 1; }
+static uint32_t centiseconds(void) {return fake_time;}
+static int buffer_space(const char *d,int h,uint32_t *a,uint32_t *f)
+{(void)d;(void)h;*a=0;*f=1;return 1;}
+static int gbpb(int h,uint8_t *d,uint32_t n,int o,uint32_t *x)
+{(void)h;(void)d;(void)n;(void)o;*x=0;return 0;}
+static void note_event(btv_native_usb *t,const uint8_t *d,uint32_t n)
+{(void)t;(void)d;(void)n;}
+static void close_handle(int h) {if(h) ++closed;}
+int btv_native_usb_voice(btv_native_usb *t,uint8_t alt)
+{(void)t;(void)alt;return BTV_HOST_BRIDGE_OK;}
+typedef struct {int number;} _kernel_oserror;
+static _kernel_oserror busy;
+static _kernel_oserror *error_Busy=&busy;
+static uint32_t session_handle;
+static int btm_final(void) {++final_calls;return 1;}
+static void btv_sound_device_sync(void *p,int n) {(void)p;(void)n;}
+static int btv_sound_device_registered(void) {return 0;}
+static void btv_sound_device_orphan(void) {}
+'''
+post=r'''
+static void setup(void) {
+    memset(&native_backend,0,sizeof native_backend);
+    strcpy(native_backend.device.name,"USB1");
+    native_backend.detected=1; native_backend.opened=1; native_backend.async_control=1;
+    native_backend.devicefs_handle=55;
+    native_backend.event_handle=1; native_backend.acl_in_handle=2; native_backend.acl_out_handle=3;
+    fake_time=0; closed=releases=fail_release=submissions=final_calls=enumerations=0; disconnect_status=0;
+}
+int main(void) {
+    static volatile uint8_t status;
+    btv_native_usb_ticket *ticket; uint8_t snapshot[6]; unsigned int i;
+    setup(); status=USB_STATUS_PENDING; ticket=&native_backend.tickets[0];
+    ticket->id=1;ticket->kind=BTV_HOST_BRIDGE_COMMAND;ticket->limit=4;
+    ticket->control_status=&status; memcpy(ticket->data,"keep",4);
+    for(i=0;i<399;i++) assert(btv_native_usb_close(&native_backend)==BTV_HOST_BRIDGE_PENDING);
+    assert(!memcmp(ticket->data,"keep",4) && !releases && !closed);
+    assert(btv_native_usb_close(&native_backend)==BTV_HOST_BRIDGE_OK && !native_backend.opened &&
+           native_backend.quarantined && native_backend.devicefs_handle==55 &&
+           closed==3 && ticket->id==1 && !memcmp(ticket->data,"keep",4));
+    assert(!btv_native_usb_reap(&native_backend) && !btv_host_bridge_can_unload());
+    assert(!btv_native_usb_inspect(&native_backend) && !enumerations && !memcmp(ticket->data,"keep",4));
+    assert(Mod_Final(0,0,NULL)==error_Busy && final_calls==0 && !memcmp(ticket->data,"keep",4));
+    status=USB_STATUS_COMPLETE; fail_release=1;
+    assert(!btv_native_usb_reap(&native_backend) && ticket->id==1 && !memcmp(ticket->data,"keep",4));
+    assert(btv_native_usb_reap(&native_backend) && !native_backend.quarantined &&
+           native_backend.devicefs_handle==0 && ticket->id==0 && releases==2);
+    assert(Mod_Final(0,0,NULL)==NULL && final_calls==1);
+    setup(); native_backend.links[0]=0x42; native_backend.link_open[0]=1;
+    native_backend.links[1]=0x43; native_backend.link_open[1]=1;
+    assert(btv_native_usb_close(&native_backend)==BTV_HOST_BRIDGE_PENDING && submissions==1);
+    memcpy(snapshot,native_backend.close_command,sizeof snapshot);
+    fake_time=100;
+    assert(btv_native_usb_close(&native_backend)==BTV_HOST_BRIDGE_OK &&
+           native_backend.quarantined && submissions==1 && closed==3 &&
+           native_backend.close_status==&disconnect_status && !memcmp(snapshot,native_backend.close_command,sizeof snapshot));
+    assert(!btv_host_bridge_can_unload()); disconnect_status=USB_STATUS_COMPLETE;
+    assert(btv_host_bridge_can_unload() && !native_backend.close_status && releases==1);
+    setup(); native_backend.links[0]=0x42; native_backend.link_open[0]=1;
+    assert(btv_native_usb_close(&native_backend)==BTV_HOST_BRIDGE_PENDING && submissions==1);
+    memcpy(snapshot,native_backend.close_command,sizeof snapshot);
+    for(i=1;i<399;i++) assert(btv_native_usb_close(&native_backend)==BTV_HOST_BRIDGE_PENDING);
+    assert(btv_native_usb_close(&native_backend)==BTV_HOST_BRIDGE_OK &&
+           native_backend.quarantined && native_backend.close_status==&disconnect_status &&
+           submissions==1 && !memcmp(snapshot,native_backend.close_command,sizeof snapshot));
+    disconnect_status=USB_STATUS_COMPLETE; assert(btv_native_usb_reap(&native_backend));
+    setup(); status=USB_STATUS_COMPLETE; fail_release=1;
+    native_backend.links[0]=0x42; native_backend.link_open[0]=1;
+    disconnect_status=USB_STATUS_COMPLETE;
+    assert(btv_native_usb_close(&native_backend)==BTV_HOST_BRIDGE_PENDING);
+    assert(btv_native_usb_close(&native_backend)==BTV_HOST_BRIDGE_OK && native_backend.quarantined);
+    assert(btv_native_usb_reap(&native_backend) && releases==2);
+    setup(); native_backend.opened=0;native_backend.quarantined=1;
+    native_backend.tickets[0].id=1;native_backend.tickets[0].control_status=(volatile uint8_t *)(uintptr_t)1;
+    native_backend.close_status=(volatile uint8_t *)(uintptr_t)1;
+    btv_host_bridge_device_dead(0x79,55,"USB2");
+    assert(native_backend.quarantined && !native_backend.removed);
+    btv_host_bridge_device_dead(0x79,56,NULL);
+    assert(native_backend.quarantined && !native_backend.removed);
+    btv_host_bridge_device_dead(0x79,55,NULL);
+    assert(native_backend.removed && !native_backend.quarantined && !native_backend.close_status &&
+           !native_backend.tickets[0].control_status && btv_host_bridge_can_unload());
+    setup(); native_backend.opened=0;native_backend.quarantined=1;
+    native_backend.tickets[0].control_status=(volatile uint8_t *)(uintptr_t)1;
+    btv_host_bridge_device_dead(0x79,0,NULL);
+    assert(native_backend.removed && !native_backend.quarantined && btv_host_bridge_can_unload());
+    puts("native USB bounded close retains pending control buffers until safe");
+    return 0;
+}
+'''
+Path(sys.argv[2]).write_text(pre+reap+close+bridge+final+post)
+PYTEST
+gcc $CF -std=c99 "$O/native-lifetime.c" $(src usb_service usb_transport) -o "$O/native-lifetime"
+"$O/native-lifetime"

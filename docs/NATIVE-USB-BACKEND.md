@@ -77,6 +77,17 @@ not infer a length by inspecting unchanged buffer bytes or private driver
 memory. This observation has not been tested against a physical MediaTek
 controller.
 
+The matching 1.35 source was recovered from the local `BlueToothSource` tree:
+`port/usbdriver-colin/usbmodule` (SHA-256
+`564fe54c696a63326c03a61e8eaf88145d287528902209d689dc9ace69d3ecc1`). Its
+previous build output has the same hash as the bundled binary. The existing
+OUT path copies the payload into a driver-owned transfer buffer before USB
+submission; a queued start is cancelled on detach. In contrast, the existing
+control-IN path gives the transfer the caller's buffer, and detach may orphan
+an active transfer before its deferred abort has finished. Any new control-IN
+interface must also isolate the input buffer until completion or cancellation,
+not merely add a length field.
+
 Device removal marks every outstanding ticket as an I/O failure and prevents
 new submissions. The module listens for `Service_DeviceDead` and matches its
 R2 DeviceFS handle to the handle captured from `GetHandles2`; USBDriver dying
@@ -114,6 +125,17 @@ and return no R7 status pointer; a successful SWI in that case is an immediate
 completion. A foreground warning threshold never frees a request whose
 USBDriver status is still active; its copied payload and ticket remain owned
 until a terminal status is observed.
+
+A close is bounded even when USBDriver never completes a control request.
+After its poll limit, the backend closes stream handles but quarantines the
+request's copied payload and status pointer. It refuses to rediscover or reuse
+that native workspace, and module finalisation returns Busy, until later polling
+can release every terminal request or the USB device/driver death service has
+invalidated the provider. A timed-out disconnect similarly keeps its command
+buffer and stops sending further disconnects. Device-death notifications still
+reach a quarantined native backend after selection has fallen back to a built-in
+radio. These paths have host simulations; physical unplug and driver-restart
+behaviour remains unverified.
 
 ## Voice streams
 

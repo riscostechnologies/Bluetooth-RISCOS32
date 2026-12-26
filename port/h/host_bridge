@@ -77,6 +77,8 @@ uint32_t btv_host_bridge_trace(uint8_t *output, uint32_t capacity);
 uint32_t btv_host_bridge_voice_state(void);
 /* Non-zero while the selected backend still has a usable controller. */
 int btv_host_bridge_present(void);
+/* False while a native USB request can still access module workspace. */
+int btv_host_bridge_can_unload(void);
 /* True for the native USB and emulator USB transports, not built-in UARTs. */
 int btv_host_bridge_is_usb(void);
 

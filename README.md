@@ -1,7 +1,7 @@
 # Bluetooth for RISC OS (32-bit)
 
 A Bluetooth host stack for 32-bit RISC OS 5 that works through a USB
-Bluetooth adapter or supported built-in radios. Version 1.22 (development).
+Bluetooth adapter or supported built-in radios. Version 1.23 (development).
 
 - **Audio:** plays the computer's sound through Bluetooth speakers and
   headphones (A2DP, SBC).
@@ -53,7 +53,10 @@ or A2DP. Recognition of an adapter's USB layout does not guarantee that its
 chipset firmware or all of its features are supported; some vendor-specific
 firmware loaders have not yet been added. If the first suitable USB adapter
 cannot be opened, the stack tries other suitable USB adapters, then an
-available built-in Pinebook Pro or Raspberry Pi radio.
+available built-in Pinebook Pro or Raspberry Pi radio. If a USB control
+request does not finish while stopping, the stack closes its streams but keeps
+the request buffer until USBDriver finishes or the device is removed. The
+module cannot be unloaded while that buffer is still in use.
 
 Experimental Broadcom BCM20703A1 USB firmware loading is included for USB
 IDs `0bb4:0306` and `0a5c:6410`, including their vendor-specific interface

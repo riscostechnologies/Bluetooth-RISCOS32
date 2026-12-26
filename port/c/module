@@ -63,7 +63,8 @@ _kernel_oserror *Mod_Final(int fatal, int podule, void *pw)
 {
     (void)podule;
     (void)pw;
-    if (session_handle != 0 || !btm_final()) return error_Busy;
+    if (session_handle != 0 || !btv_host_bridge_can_unload() || !btm_final())
+        return error_Busy;
     btv_sound_device_sync(NULL, 0);
     /* Leaving a live device behind strands a node in the kernel's hardware
      * device list: walking it then aborts inside the kernel and locks the
