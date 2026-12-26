@@ -18,13 +18,19 @@ Itronix Inc., (c) 2009 The NetBSD Foundation, Inc. See also
     port/c/hci_commands    port/c/rfcomm_mcc      port/c/sdp_query
     port/c/l2cap_channel                          port/c/sdp_record
 
-## RISC OS USBDriver HID tables (Apache License 2.0)
+## RISC OS USBDriver code (Apache License 2.0)
 
 `port/c/hid_input` ports the key table and event order of RISC OS 5's
 USBDriver `build/c/usbkboard` and `build/c/usbmouse`, Copyright 2003
 Tematic Ltd, under the Apache License, Version 2.0
 (http://www.apache.org/licenses/LICENSE-2.0). That file is distributed
 under the Apache License 2.0.
+
+The experimental files `port/usbdriver-colin/usbmodule` and
+`port/usbdriver-colin/USBDevFS` are based on the matching source and header
+for the bundled USBDriver 1.35, also Copyright 2003 Tematic Ltd and licensed
+under Apache 2.0. Their original notices are retained and modifications are
+marked in each file. They are not included in the Bluetooth installer.
 
 ## Raspberry Pi built-in Bluetooth transport (MIT)
 

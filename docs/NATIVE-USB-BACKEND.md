@@ -167,3 +167,27 @@ Qualification on each physical board runs in this order:
 
 An earlier gate cannot qualify a later one. The i.MX6 result does not qualify a
 Pi 4, Titanium or emulator.
+
+### Experimental USBDriver control reads
+
+The `port/usbdriver-colin` files are an experimental extension to the source
+matching the bundled USBDriver 1.35. They are not built into the installer and
+are not used by the Bluetooth module. The installed provider and all current
+chipset support remain unchanged.
+
+A future client must first check capability bits 0, 1 and 2. Bit 2 indicates
+that the provider owns the DMA buffer for asynchronous control input and
+supports `DeviceCall_USB_RequestLength` (`0x8000000b`). After a successful
+request, pass its status-byte pointer in r3; r4 returns the actual byte count.
+Query before releasing the request. Pending, failed, released or foreign
+requests return an error. A zero-byte successful transfer is valid. Input data
+is copied to the client only on successful completion; a detached controller
+can finish cancelling against driver-owned storage without writing into the
+client's memory.
+
+The host suite exercises the control functions with a fake USB provider,
+including short reads and delayed cancellation. The candidate has compiled
+using Norcroft and support objects from the matching original build, but it
+has not been validated on RISC OS hardware. MediaTek firmware planning remains
+experimental and is not connected to this interface. Do not substitute the
+candidate for the bundled USBDriver until it has been tested on target devices.

@@ -444,3 +444,8 @@ Path(sys.argv[2]).write_text(pre+reap+close+bridge+final+post)
 PYTEST
 gcc $CF -std=c99 "$O/native-lifetime.c" $(src usb_service usb_transport) -o "$O/native-lifetime"
 "$O/native-lifetime"
+
+# Exercise the recovered driver's actual asynchronous control path on the host.
+python3 "$T/usb_control.py" "$B" "$O/usb-control.c"
+gcc $CF -std=c99 "$O/usb-control.c" -o "$O/usb-control"
+"$O/usb-control"
