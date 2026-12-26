@@ -45,6 +45,7 @@ typedef struct btv_hci_bootstrap
     const uint8_t *intel_config;
     uint32_t intel_config_bytes, intel_config_offset;
     uint16_t manufacturer, hci_revision, lmp_subversion;
+    uint16_t bcm_expected_lmp;
     const uint8_t *patch;
     uint32_t patch_bytes, patch_sent, patch_chunk;
 } btv_hci_bootstrap;
@@ -80,9 +81,12 @@ const char *btv_hci_intel_old_firmware_leaf(const btv_hci_bootstrap *boot);
 int btv_hci_bootstrap_intel_old_image(btv_hci_bootstrap *boot,
                                       const uint8_t *image, size_t bytes);
 
-/* Exact BCM20703 USB identities backed by the supplied HCD image. */
+/* Exact Broadcom USB identities: 1 is bundled, higher profiles need an
+ * owner-supplied matching image. A missing optional image can use ROM. */
 int btv_hci_bcm_usb(uint16_t vendor, uint16_t product);
+const char *btv_hci_bcm_firmware_leaf(unsigned int profile);
 int btv_hci_bootstrap_bcm_probe(btv_hci_bootstrap *boot);
+int btv_hci_bootstrap_bcm_probe_profile(btv_hci_bootstrap *boot, unsigned int profile);
 /* The whole image is checked before any patch command; it must remain alive
  * until the BCM stages finish. Returns zero without changing the bootstrap
  * if the image is missing, malformed, or not the expected command format. */

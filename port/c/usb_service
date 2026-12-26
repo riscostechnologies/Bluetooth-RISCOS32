@@ -7,6 +7,7 @@
  *              docs/USB-TRANSPORT.md. No provider pointers are retained.
  ******************************************************************/
 #include "usb_service.h"
+#include "bcm_usb_ids.h"
 #include <string.h>
 
 #define USB_SERVICE_PREFIX 32u
@@ -49,9 +50,9 @@ int btv_usb_service_decode(const uint8_t *record, size_t bytes,
     device = record + offset;
     if (device[0] < 18 || device[0] > total - offset || device[1] != USB_DEVICE_DESCRIPTOR)
         return BTV_USB_INVALID;
-    /* These exact BCM20703 USB devices expose vendor class ff/01/01. */
-    if ((service_u16(device + 8) == 0x0bb4 && service_u16(device + 10) == 0x0306) ||
-        (service_u16(device + 8) == 0x0a5c && service_u16(device + 10) == 0x6410))
+    /* These exact Broadcom USB devices expose vendor class ff/01/01. */
+    if (btv_bcm_usb_profile((uint16_t)service_u16(device + 8),
+                            (uint16_t)service_u16(device + 10)))
         quirks = BTV_USB_QUIRK_BCM_VENDOR_CLASS;
     /* Composite devices use the USB IAD class; the matching Bluetooth IAD
      * and its HCI interface are verified by btv_usb_select below. */

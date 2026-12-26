@@ -2438,17 +2438,29 @@ static void boot_pump(btc_core *core)
     if (core->boot.vendor == BTV_VENDOR_BCM_NEED_IMAGE)
     {
         uint32_t image_bytes = 0;
-        const uint8_t *image = btc_intel_firmware != NULL && btc_intel_firmware_release != NULL ?
-            btc_intel_firmware("bcm20703_hcd", &image_bytes) : NULL;
-        if (image == NULL || !btv_hci_bootstrap_bcm_image(&core->boot, image, image_bytes))
+        const char *leaf = btv_hci_bcm_firmware_leaf(core->bcm_profile);
+        const uint8_t *image = leaf != NULL && btc_intel_firmware != NULL &&
+                               btc_intel_firmware_release != NULL ?
+                               btc_intel_firmware(leaf, &image_bytes) : NULL;
+        if (leaf != NULL && image == NULL && core->bcm_profile > 1)
+        {
+            /* User-supplied patches are optional: an already operational
+             * controller may work with its ROM or existing firmware. */
+            btc_note("Broadcom optional firmware absent; trying ROM", core->bcm_profile);
+            core->boot.vendor = BTV_VENDOR_NONE;
+        }
+        else if (image == NULL || !btv_hci_bootstrap_bcm_image(&core->boot, image, image_bytes))
         {
             if (image != NULL) btc_intel_firmware_release(image);
-            btc_note("BCM20703 firmware missing or invalid", 0);
+            btc_note("Broadcom firmware missing or invalid", core->bcm_profile);
             fail(core, 0x0400u | BTV_BOOT_FIRMWARE_ERROR);
             return;
         }
-        core->bcm_image_owned = image;
-        btc_note("BCM20703 firmware bytes", image_bytes);
+        else
+        {
+            core->bcm_image_owned = image;
+            btc_note("Broadcom firmware bytes", image_bytes);
+        }
     }
     if (core->intel_config_owned != NULL && core->boot.vendor != BTV_VENDOR_INTEL_CONFIG)
     {
@@ -2599,6 +2611,7 @@ int btc_start(btc_core *core, btc_profiles *profiles,
 /* The transport's start-up is over: the HCI bring-up begins. */
 static void transport_up(btc_core *core)
 {
+    int bcm_profile = 0;
     core->transport_wait = 0;
     btv_hci_bootstrap_start(&core->boot, core->now, 0);
     btv_hci_bootstrap_skip_extended(&core->boot);
@@ -2610,8 +2623,16 @@ static void transport_up(btc_core *core)
         btv_mtk_startup_begin(&core->mtk_startup, core->now);
         core->mtk_active = 1;
     }
-    else if (btc_bcm_usb_probe != 0 && btc_bcm_usb_probe())
-        (void)btv_hci_bootstrap_bcm_probe(&core->boot);
+    else if (btc_bcm_usb_probe != 0 && (bcm_profile = btc_bcm_usb_probe()) != 0)
+    {
+        if (bcm_profile < 1 || bcm_profile > 255 ||
+            !btv_hci_bootstrap_bcm_probe_profile(&core->boot, (unsigned int)bcm_profile))
+        {
+            fail(core, 0x0400u | BTV_BOOT_FIRMWARE_ERROR);
+            return;
+        }
+        core->bcm_profile = (uint8_t)bcm_profile;
+    }
     else if (btc_intel_old_usb_probe != 0 && btc_intel_old_usb_probe())
         (void)btv_hci_bootstrap_intel_old_probe(&core->boot);
     else if (btc_intel_usb_probe != 0 && btc_intel_usb_probe())

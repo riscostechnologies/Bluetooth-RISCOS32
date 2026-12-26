@@ -1,5 +1,15 @@
 # BluetoothVoice changes
 
+## Development build 1.31 (26 Dec 2026)
+
+* Recognise four documented BCM20702A1 vendor-class USB identities. Each can
+  use its own optional owner-supplied HCD, after the controller reports the
+  expected Broadcom manufacturer and LMP revision; invalid images are rejected.
+  If the file is absent, startup tries the existing controller firmware.
+* Host tests cover descriptor selection, the complete startup path with and
+  without an image, wrong chip identity and malformed images. The additional
+  devices and user-supplied firmware have not been tested on RISC OS hardware.
+
 ## Development build 1.30 (26 Dec 2026)
 
 * Incomplete consumer-control and game-controller groups no longer invent

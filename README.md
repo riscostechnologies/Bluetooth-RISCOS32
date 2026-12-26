@@ -79,6 +79,26 @@ image, and waits for each HCI command to complete. The complete download has
 been tested with a simulated controller; physical adapter and RISC OS hardware
 testing is still needed.
 
+Experimental recognition also covers BCM20702A1 USB IDs `0a5c:21e6`,
+`0a5c:21e8`, `0b05:17cb` and `0b05:17cf`. These can use an HCD file supplied
+by the owner; no firmware for them is included. Put the matching file in
+`BootResources:!Bluetooth.Firmware` with the corresponding name below, then
+restart Bluetooth. The file must be type Data (`&FFD`).
+
+| USB ID | Firmware leaf |
+| --- | --- |
+| `0a5c:21e6` | `bcm_0a5c_21e6` |
+| `0a5c:21e8` | `bcm_0a5c_21e8` |
+| `0b05:17cb` | `bcm_0b05_17cb` |
+| `0b05:17cf` | `bcm_0b05_17cf` |
+
+Supply only firmware obtained lawfully for the exact adapter and board; the
+USB and controller identity checks cannot verify its oscillator or board
+configuration. The supported HCD format consists of Write RAM records followed
+by a Launch RAM record. Without a file, startup tries the controller's existing
+ROM or firmware, which may not work. These paths have host simulations but
+have not been tested on physical RISC OS hardware.
+
 Experimental Intel USB firmware loading is included for selected controller
 identities, including matches for 8260, 8265, 9560, 9260 and newer families.
 The package supplies the unmodified `ibt-11-5`, `ibt-12-16`, `ibt-17-0-1`,

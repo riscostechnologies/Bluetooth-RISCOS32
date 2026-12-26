@@ -66,6 +66,22 @@ host simulations; physical hardware remains unverified.
 The HCD command framing and timing follow the published
 [LM Technologies firmware patch guide](https://wiki.lm-technologies.com/firmware-patch-guide-lm506/).
 
+The same path recognises BCM20702A1 USB IDs `0a5c:21e6`, `0a5c:21e8`,
+`0b05:17cb` and `0b05:17cf`, whose Bluetooth interfaces use the vendor-class
+layout. The first two are documented in [device output](https://morfikov.github.io/post/brak-bluetooth-w-thinkpad-t430/)
+and [an adapter report](https://remoxly.roxlu.com/2019/058/setting-up-a-bluetooth-headset-on-arch-linux);
+the ASUS identities are documented in [a BT400 report](https://gist.github.com/ssledz/69b7f7b0438e653c08c155e244fdf7d8)
+and [a motherboard report](https://bbs.archlinux.org/viewtopic.php?id=183814).
+After Reset, these profiles additionally require Broadcom manufacturer `0x000f`
+and LMP subversion `0x220e` before any image is considered. The owner may
+provide a lawful, board-matched HCD in `BootResources:!Bluetooth.Firmware`:
+use leaf `bcm_0a5c_21e6`, `bcm_0a5c_21e8`, `bcm_0b05_17cb` or
+`bcm_0b05_17cf` respectively, with file type `&FFD`. No such files are included.
+An absent optional file continues with the existing controller firmware; a
+present but malformed file stops startup. The identity check does not prove an
+image's oscillator or board compatibility. These new profiles have simulated
+tests only and are not verified on physical hardware.
+
 ## Experimental legacy Intel USB startup
 
 USB IDs `8087:07dc`, `8087:0a2a` and `8087:0aa7` identify older Intel

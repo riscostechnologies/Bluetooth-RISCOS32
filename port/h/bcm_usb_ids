@@ -1,0 +1,19 @@
+/* Copyright (c) RISC OS Technologies 2026. All rights reserved.
+ * Closed source — not for redistribution. */
+#ifndef BTV_BCM_USB_IDS_H
+#define BTV_BCM_USB_IDS_H
+#include <stdint.h>
+
+/* Exact identities with a documented Bluetooth HCI interface. Profile 1 is
+ * the redistributable BCM20703 image; the others require owner-supplied HCDs. */
+static inline unsigned int btv_bcm_usb_profile(uint16_t vendor, uint16_t product)
+{
+    if ((vendor == 0x0bb4u && product == 0x0306u) ||
+        (vendor == 0x0a5cu && product == 0x6410u)) return 1;
+    if (vendor == 0x0a5cu && product == 0x21e6u) return 2;
+    if (vendor == 0x0a5cu && product == 0x21e8u) return 3;
+    if (vendor == 0x0b05u && product == 0x17cbu) return 4;
+    if (vendor == 0x0b05u && product == 0x17cfu) return 5;
+    return 0;
+}
+#endif

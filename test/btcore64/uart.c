@@ -1291,13 +1291,17 @@ static void usb_checks(void)
 static void bcm_usb_checks(void)
 {
     static const uint8_t config[] = {
-        9,2,62,0,2,1,0,0x80,50,
+        9,2,94,0,4,1,0,0x80,50,
         9,4,0,0,3,0xff,1,1,0,
         7,5,0x81,3,16,0,1, 7,5,0x82,2,64,0,0, 7,5,2,2,64,0,0,
         9,4,1,0,2,0xff,1,1,0,
-        7,5,0x83,1,0,0,1, 7,5,3,1,0,0,1
+        7,5,0x83,1,0,0,1, 7,5,3,1,0,0,1,
+        /* Extra vendor and DFU interfaces found on BCM20702 adapters. */
+        9,4,2,0,2,0xff,0xff,0xff,0,
+        7,5,0x84,2,32,0,0, 7,5,4,2,32,0,0,
+        9,4,3,0,0,0xfe,1,1,0
     };
-    uint8_t record[160]={0};
+    uint8_t record[256]={0};
     uint8_t *dev=record+32, *cfg=dev+18;
     size_t bytes=32+18+sizeof config;
     btv_usb_device result, untouched;
@@ -1323,6 +1327,25 @@ static void bcm_usb_checks(void)
     dev[8]=0x5c; dev[9]=0x0a; dev[10]=0x10; dev[11]=0x64;
     CHECK("known Broadcom BCM20703 vendor interface is accepted",
           btv_usb_service_decode(record,bytes,0,&result)==BTV_USB_READY);
+    {
+        static const struct { uint16_t vendor,product; const char *leaf; } ids[]={
+            {0x0a5c,0x21e6,"bcm_0a5c_21e6"}, {0x0a5c,0x21e8,"bcm_0a5c_21e8"},
+            {0x0b05,0x17cb,"bcm_0b05_17cb"}, {0x0b05,0x17cf,"bcm_0b05_17cf"}
+        };
+        unsigned int i; int good=1;
+        for (i=0;i<sizeof ids/sizeof ids[0];++i)
+        {
+            int profile=btv_hci_bcm_usb(ids[i].vendor,ids[i].product);
+            dev[8]=(uint8_t)ids[i].vendor; dev[9]=(uint8_t)(ids[i].vendor>>8);
+            dev[10]=(uint8_t)ids[i].product; dev[11]=(uint8_t)(ids[i].product>>8);
+            if (profile!=(int)i+2 || !btv_hci_bcm_firmware_leaf(profile) ||
+                strcmp(btv_hci_bcm_firmware_leaf(profile),ids[i].leaf) ||
+                btv_usb_service_decode(record,bytes,0,&result)!=BTV_USB_READY ||
+                result.vendor!=ids[i].vendor || result.product!=ids[i].product) good=0;
+        }
+        CHECK("four exact BCM20702 vendor layouts select their own firmware names",good);
+    }
+    dev[8]=0x5c; dev[9]=0x0a; dev[10]=0x10; dev[11]=0x64;
     dev[10]=0x11;
     memset(&result,0xa5,sizeof result); untouched=result;
     CHECK("unknown vendor-class device is not claimed",
@@ -1364,6 +1387,25 @@ static void bcm_firmware_checks(void)
     copy=boot; memcpy(wrong,version,sizeof wrong); wrong[10]=0x5d;
     CHECK("wrong manufacturer stops before firmware", btv_hci_bootstrap_event(&copy,wrong,sizeof wrong,now+1)<0 &&
           copy.error==BTV_BOOT_FIRMWARE_ERROR);
+    {
+        btv_hci_bootstrap custom; uint8_t bcm702[sizeof version];
+        btv_hci_bootstrap_start(&custom,now,0);
+        CHECK("optional BCM20702 profile starts and checks its actual chip",
+              btv_hci_bootstrap_bcm_probe_profile(&custom,3) &&
+              btv_hci_bootstrap_sent(&custom,now) && bcm_complete(&custom,now+1,0x0c03,0)==1 &&
+              btv_hci_bootstrap_sent(&custom,now+2));
+        copy=custom;
+        CHECK("wrong Broadcom LMP revision stops before firmware",
+              btv_hci_bootstrap_event(&copy,version,sizeof version,now+3)<0 &&
+              copy.error==BTV_BOOT_FIRMWARE_ERROR);
+        memcpy(bcm702,version,sizeof version); bcm702[12]=0x0e; bcm702[13]=0x22;
+        CHECK("matching BCM20702 LMP revision allows its image",
+              btv_hci_bootstrap_event(&custom,bcm702,sizeof bcm702,now+3)==1 &&
+              custom.vendor==BTV_VENDOR_BCM_NEED_IMAGE);
+        btv_hci_bootstrap_start(&copy,now,0);
+        CHECK("unknown Broadcom profile is rejected before changing startup",
+              !btv_hci_bootstrap_bcm_probe_profile(&copy,99) && copy.vendor==BTV_VENDOR_NONE);
+    }
     CHECK("Broadcom manufacturer permits image selection",
           btv_hci_bootstrap_event(&boot,version,sizeof version,++now)==1 &&
           boot.vendor==BTV_VENDOR_BCM_NEED_IMAGE);

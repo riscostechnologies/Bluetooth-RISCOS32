@@ -268,8 +268,8 @@ static int vendor_requires_rom(uint8_t hci_version, uint16_t hci_revision,
 static int bcm_usb_probe(void)
 {
     btv_host_bridge_info info;
-    return btv_host_bridge_is_usb() && btv_host_bridge_inspect(&info) &&
-           btv_hci_bcm_usb(info.vendor, info.product);
+    if (!btv_host_bridge_is_usb() || !btv_host_bridge_inspect(&info)) return 0;
+    return btv_hci_bcm_usb(info.vendor, info.product);
 }
 
 static int intel_usb_probe(void)

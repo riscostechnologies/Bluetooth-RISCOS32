@@ -33,6 +33,7 @@
  * command queues and blocking initialization with one outstanding command.
  * It does not yet port link management, packet masks or the rest of HCI. */
 #include "hci_bootstrap.h"
+#include "bcm_usb_ids.h"
 #include <stdio.h>
 #include "hci_frame.h"
 #include <string.h>
@@ -683,17 +684,35 @@ void btv_hci_bootstrap_start(btv_hci_bootstrap *boot, uint32_t now, int power_up
 
 int btv_hci_bcm_usb(uint16_t vendor, uint16_t product)
 {
-    return (vendor == 0x0bb4u && product == 0x0306u) ||
-           (vendor == 0x0a5cu && product == 0x6410u);
+    return (int)btv_bcm_usb_profile(vendor, product);
+}
+
+const char *btv_hci_bcm_firmware_leaf(unsigned int profile)
+{
+    switch (profile)
+    {
+    case 1: return "bcm20703_hcd";
+    case 2: return "bcm_0a5c_21e6";
+    case 3: return "bcm_0a5c_21e8";
+    case 4: return "bcm_0b05_17cb";
+    case 5: return "bcm_0b05_17cf";
+    default: return NULL;
+    }
+}
+
+int btv_hci_bootstrap_bcm_probe_profile(btv_hci_bootstrap *boot, unsigned int profile)
+{
+    if (boot == NULL || boot->stage != BTV_BOOT_RESET || boot->awaiting ||
+        boot->vendor != BTV_VENDOR_NONE || btv_hci_bcm_firmware_leaf(profile) == NULL) return 0;
+    boot->vendor = BTV_VENDOR_BCM_RESET;
+    boot->bcm_attempted = 1;
+    boot->bcm_expected_lmp = profile == 1 ? 0 : 0x220eu;
+    return 1;
 }
 
 int btv_hci_bootstrap_bcm_probe(btv_hci_bootstrap *boot)
 {
-    if (boot == NULL || boot->stage != BTV_BOOT_RESET || boot->awaiting ||
-        boot->vendor != BTV_VENDOR_NONE) return 0;
-    boot->vendor = BTV_VENDOR_BCM_RESET;
-    boot->bcm_attempted = 1;
-    return 1;
+    return btv_hci_bootstrap_bcm_probe_profile(boot, 1);
 }
 
 int btv_hci_bootstrap_bcm_image(btv_hci_bootstrap *boot, const uint8_t *image,
@@ -1512,7 +1531,8 @@ static int vendor_event(btv_hci_bootstrap *boot, const uint8_t *packet,
     case BTV_VENDOR_BCM_VERSION:
         /* Never send this image to a controller that does not identify as
          * Broadcom, even if it has the expected USB vendor/product pair. */
-        if (packet[0] != 0x0e || status != 0 || bytes != 14 || read16(packet + 10) != 0x000fu)
+        if (packet[0] != 0x0e || status != 0 || bytes != 14 || read16(packet + 10) != 0x000fu ||
+            (boot->bcm_expected_lmp && read16(packet + 12) != boot->bcm_expected_lmp))
             return fail(boot, status ? BTV_BOOT_CONTROLLER_ERROR : BTV_BOOT_FIRMWARE_ERROR, status);
         boot->vendor = BTV_VENDOR_BCM_NEED_IMAGE;
         return 1;

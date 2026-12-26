@@ -107,7 +107,7 @@ static size_t rtl_expected_size, rtl_position;
 static unsigned int rtl_fragments, rtl_releases;
 static uint8_t *rtl_expected;
 static int fake_rom_failure;
-static int fake_bcm, bcm_missing, bcm_reject_record, bcm_bad_data, bcm_usb_error;
+static int fake_bcm, fake_bcm_custom, bcm_missing, bcm_reject_record, bcm_bad_data, bcm_usb_error;
 static unsigned int bcm_records;
 static size_t bcm_position, bcm_size;
 static const uint8_t *bcm_expected;
@@ -141,6 +141,7 @@ static unsigned int boot_reply(uint16_t opcode, uint8_t *e)
 	case 0x1001: n = 14; e[6] = 9; e[7] = 0x7e; e[8] = 0x01; e[9] = 9;
 	             e[10] = 0x31; e[11] = 0x01; e[12] = 0x19; e[13] = 0x61;
 	             if (fake_bcm) { e[10] = 0x0f; e[11] = 0; }
+	             if (fake_bcm_custom==1) { e[12]=0x0e; e[13]=0x22; }
 	             if (fake_rtl_a) { e[6]=6; e[7]=11; e[8]=0;
 	                 e[10]=0x5d; e[11]=0; e[12]=0; e[13]=0x12; }
 	             if (fake_rtl_8922) { e[6]=12; e[7]=10; e[8]=0;
@@ -2120,6 +2121,74 @@ static void broadcom_startup(void)
     bcm_expected=NULL;
 }
 
+static unsigned int bcm_custom_loads, bcm_custom_releases;
+static int bcm_custom_mode;
+static const uint8_t bcm_custom_image[]={
+    0x4c,0xfc,4,1,2,3,4, 0x4e,0xfc,4,0xff,0xff,0xff,0xff
+};
+static int bcm_custom_selected(void) { return 3; }
+static int bcm_bad_selected(void) { return 99; }
+static const uint8_t *bcm_custom_load(const char *leaf, uint32_t *bytes)
+{
+    ++bcm_custom_loads;
+    if (strcmp(leaf,"bcm_0a5c_21e8") || bcm_custom_mode==0) return NULL;
+    bcm_expected=bcm_custom_image; bcm_size=sizeof bcm_custom_image;
+    *bytes=(uint32_t)(sizeof bcm_custom_image-(bcm_custom_mode==2));
+    return bcm_custom_image;
+}
+static void bcm_custom_free(const uint8_t *image)
+{
+    if (image==bcm_custom_image) ++bcm_custom_releases;
+}
+static void broadcom_custom_startup(void)
+{
+    unsigned int i;
+    printf("BCM20702 optional owner firmware startup\n");
+    btc_bcm_usb_probe=bcm_custom_selected; btc_intel_firmware=bcm_custom_load;
+    btc_intel_firmware_release=bcm_custom_free;
+    fake_bcm=1; fake_bcm_custom=1; full_controller=1;
+    bcm_custom_loads=bcm_custom_releases=0; bcm_custom_mode=0;
+    bcm_expected=NULL; bcm_position=bcm_size=bcm_records=0; bcm_bad_data=0;
+    sent_count=queue_head=queue_tail=0;
+    CHECK("BCM20702 starts without an optional image",btc_start(&core,(struct btc_profiles *)profiles_storage,&completion,clock_ms));
+    for(i=0;i<300 && core.state!=BTC_READY && core.state!=BTC_FAILED;++i) pump(1);
+    CHECK("absent optional image tries controller ROM without a download",
+          core.state==BTC_READY && bcm_custom_loads==1 && bcm_custom_releases==0 &&
+          bcm_records==0 && sent_count>=3 && opcode_of(2)==0x0c03);
+    btc_stop(&core); for(i=0;i<10 && core.state!=BTC_OFF;++i) pump(1);
+    bcm_custom_mode=1; bcm_position=bcm_size=bcm_records=0; bcm_expected=NULL;
+    sent_count=queue_head=queue_tail=0;
+    CHECK("BCM20702 starts with the owner image",btc_start(&core,(struct btc_profiles *)profiles_storage,&completion,clock_ms));
+    for(i=0;i<300 && core.state!=BTC_READY && core.state!=BTC_FAILED;++i) pump(1);
+    CHECK("matching owner image is sent and released",
+          core.state==BTC_READY && bcm_records==2 && bcm_position==sizeof bcm_custom_image &&
+          !bcm_bad_data && bcm_custom_releases==1 && opcode_of(2)==0xfc2e);
+    btc_stop(&core); for(i=0;i<10 && core.state!=BTC_OFF;++i) pump(1);
+    bcm_custom_mode=2; bcm_position=bcm_size=bcm_records=0; bcm_expected=NULL;
+    sent_count=queue_head=queue_tail=0;
+    CHECK("BCM20702 starts before invalid owner image",btc_start(&core,(struct btc_profiles *)profiles_storage,&completion,clock_ms));
+    for(i=0;i<100 && core.state!=BTC_FAILED;++i) pump(1);
+    CHECK("invalid owner image is rejected before manufacturer mode",
+          core.state==BTC_FAILED && core.error==(0x0400u|BTV_BOOT_FIRMWARE_ERROR) &&
+          bcm_records==0 && sent_count==2 && bcm_custom_releases==2);
+    btc_stop(&core); for(i=0;i<10 && core.state!=BTC_OFF;++i) pump(1);
+    fake_bcm_custom=2; bcm_custom_mode=1; bcm_custom_loads=0;
+    sent_count=queue_head=queue_tail=0;
+    CHECK("BCM20702 starts before an unexpected chip identity",btc_start(&core,(struct btc_profiles *)profiles_storage,&completion,clock_ms));
+    for(i=0;i<100 && core.state!=BTC_FAILED;++i) pump(1);
+    CHECK("wrong chip identity stops before loading an image",
+          core.state==BTC_FAILED && core.error==(0x0400u|BTV_BOOT_FIRMWARE_ERROR) && bcm_custom_loads==0);
+    btc_stop(&core); for(i=0;i<10 && core.state!=BTC_OFF;++i) pump(1);
+    btc_bcm_usb_probe=bcm_bad_selected; sent_count=queue_head=queue_tail=0;
+    CHECK("invalid Broadcom profile starts transport",btc_start(&core,(struct btc_profiles *)profiles_storage,&completion,clock_ms));
+    for(i=0;i<100 && core.state!=BTC_FAILED;++i) pump(1);
+    CHECK("invalid Broadcom profile fails before sending any command",
+          core.state==BTC_FAILED && core.error==(0x0400u|BTV_BOOT_FIRMWARE_ERROR) && sent_count==0);
+    btc_stop(&core); for(i=0;i<10 && core.state!=BTC_OFF;++i) pump(1);
+    btc_bcm_usb_probe=NULL; btc_intel_firmware=NULL; btc_intel_firmware_release=NULL;
+    fake_bcm=fake_bcm_custom=full_controller=0; bcm_expected=NULL;
+}
+
 static void intel_old_startup(void)
 {
     unsigned int i;
@@ -2513,6 +2582,7 @@ int main(void)
 	adapter_identification();
 	new_realtek_startup();
 	broadcom_startup();
+	broadcom_custom_startup();
 	intel_old_startup();
 	mediatek_core_startup();
 	background_start();

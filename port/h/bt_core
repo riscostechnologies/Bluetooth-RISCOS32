@@ -265,6 +265,7 @@ typedef struct btc_core
     const uint8_t *mtk_image_owned;
     uint32_t mtk_control_ticket;
     uint8_t mtk_active;
+    uint8_t bcm_profile;
     uint8_t intel_active, intel_image_owned, intel_output_kind;
     const uint8_t *intel_config_owned;
     const uint8_t *bcm_image_owned;
@@ -384,7 +385,7 @@ extern int (*btc_vendor_requires_rom)(uint8_t hci_version,
 /* True only for a selected, known Intel USB controller. */
 extern int (*btc_intel_usb_probe)(void);
 extern int (*btc_intel_old_usb_probe)(void);
-/* True only for the exact BCM20703 USB identities with the supplied image. */
+/* Exact supported Broadcom USB profile (zero when not matched). */
 extern int (*btc_bcm_usb_probe)(void);
 /* Nonzero only for a verified MediaTek USB identity and control provider. */
 extern int (*btc_mtk_usb_probe)(void);

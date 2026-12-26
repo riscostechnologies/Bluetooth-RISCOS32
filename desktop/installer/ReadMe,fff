@@ -20,6 +20,14 @@ What you need
   physical hardware testing and does not cover every Intel controller.
   Experimental Broadcom BCM20703A1 USB firmware support covers IDs
   0bb4:0306 and 0a5c:6410. Physical hardware testing is still needed.
+  BCM20702A1 USB IDs 0a5c:21e6, 0a5c:21e8, 0b05:17cb and 0b05:17cf
+  can use owner-supplied matching HCD firmware. This is experimental.
+  Place the exact adapter's file in BootResources:!Bluetooth.Firmware
+  as bcm_0a5c_21e6, bcm_0a5c_21e8, bcm_0b05_17cb or bcm_0b05_17cf,
+  respectively, with file type Data (&FFD), then restart Bluetooth.
+  These files are not included. Use firmware for the exact board; the
+  supported HCD format has Write RAM records and a final Launch RAM record.
+  Without a file, the controller's existing firmware or ROM is tried.
   Pi 4, Pi 400 and CM4 machines can use their built-in Bluetooth radio.
   It needs the proprietary BCM4345C0 patch at
   !Bluetooth.Firmware.BCM4345C0; this installer does not include that file.
