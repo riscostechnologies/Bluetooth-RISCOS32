@@ -114,8 +114,9 @@ static const uint8_t *bcm_expected;
 static int fake_intel_old, intel_old_missing, intel_old_reject, intel_old_bad, intel_old_usb_error;
 static const uint8_t *intel_old_expected;
 static size_t intel_old_size, intel_old_position;
-static unsigned int intel_old_records, intel_old_event_bytes;
-static uint8_t intel_old_event[260];
+static unsigned int intel_old_records, intel_old_event_bytes[4], intel_old_events;
+static uint8_t intel_old_event[4][260];
+static uint8_t intel_old_version[9]={0x37,8,0x10,0x22,0x50,0x19,0x14,0x0f,0};
 static uint8_t fake_intel_image;
 static uint8_t fake_intel_variant=0x0b, fake_intel_hwrev=1, fake_intel_fwrev;
 static uint8_t fake_intel_cnvi0, fake_intel_cnvi1=4, fake_intel_cnvr0=0x10, fake_intel_cnvr1=4;
@@ -157,8 +158,7 @@ static unsigned int boot_reply(uint16_t opcode, uint8_t *e)
 	case 0xfc61: n = 8; e[6] = fake_rtl_8922 ? 0 : 7; e[7] = 0; break;
 	case 0xfc05:
 	             if (fake_intel_old) {
-	                 static const uint8_t v[]={0x37,8,0x10,0x22,0x50,0x19,0x14,0x0f,0};
-	                 n=15; memcpy(e+6,v,sizeof v);
+	                 n=15; memcpy(e+6,intel_old_version,sizeof intel_old_version);
 	             } else if (fake_intel_modern) {
 	                 static const uint8_t tlv[]={0x10,4,0,4,0,0, 0x11,4,0x10,4,0,0,
 	                     0x12,4,0,0x37,0x17,0, 0x1c,1,1, 0x2e,1,0, 0x2f,1,1};
@@ -198,9 +198,11 @@ static void answer(const uint8_t *command)
 		static const uint8_t booted[]={0xff,1,2};
 		fake_intel_image=0x23; send_event(booted,sizeof booted); return;
 	}
-	if (fake_intel_old && (opcode==0xfc8b || opcode==0xfc8e)) {
-		if (intel_old_reject) intel_old_event[5]=1;
-		send_event(intel_old_event,intel_old_event_bytes); return;
+	if (fake_intel_old && intel_old_events) {
+		unsigned int i;
+		if (intel_old_reject) intel_old_event[0][intel_old_event[0][0]==0x0f?2:5]=1;
+		for (i=0;i<intel_old_events;++i) send_event(intel_old_event[i],intel_old_event_bytes[i]);
+		return;
 	}
 	switch (opcode) {
 	case 0x0401: case 0x0405: case 0x0406: case 0x0411: case 0x0413:
@@ -272,6 +274,7 @@ int btv_host_bridge_submit(unsigned int kind, const uint8_t *data,
     }
 #endif
 	if (kind == BTV_HOST_BRIDGE_COMMAND) {
+		intel_old_events=0;
         if (fake_mtk && bytes >= 5 && data[0]==0x6f && data[1]==0xfc) {
             mtk_op=data[4]; ++mtk_commands; mtk_check_command(data,bytes);
         }
@@ -286,19 +289,25 @@ int btv_host_bridge_submit(unsigned int kind, const uint8_t *data,
 			    memcmp(data,bcm_expected+bcm_position,bytes)!=0) bcm_bad_data=1;
 			bcm_position+=bytes; ++bcm_records;
 		}
-		if (fake_intel_old && bytes >= 3 && data[1]==0xfc && (data[0]==0x8b || data[0]==0x8e)) {
+		if (fake_intel_old && intel_old_expected && intel_old_position+4<=intel_old_size &&
+		    intel_old_expected[intel_old_position]==1 && bytes>=3 &&
+		    data[0]==intel_old_expected[intel_old_position+1] &&
+		    data[1]==intel_old_expected[intel_old_position+2]) {
 			size_t at=intel_old_position, event_at;
 			if (!intel_old_expected || at+4>intel_old_size || intel_old_expected[at]!=1 ||
 			    bytes!=3u+intel_old_expected[at+3] || bytes>intel_old_size-at-1 ||
 			    memcmp(data,intel_old_expected+at+1,bytes)) intel_old_bad=1;
 			event_at=at+1u+bytes;
-			if (event_at+3>intel_old_size || intel_old_expected[event_at]!=2) intel_old_bad=1;
-			else {
-				intel_old_event_bytes=2u+intel_old_expected[event_at+2];
-				if (event_at+1u+intel_old_event_bytes>intel_old_size) intel_old_bad=1;
-				else memcpy(intel_old_event,intel_old_expected+event_at+1,intel_old_event_bytes);
-				intel_old_position=event_at+1u+intel_old_event_bytes;
+			while (event_at<intel_old_size && intel_old_expected[event_at]==2 && intel_old_events<4) {
+				unsigned int i=intel_old_events++;
+				if (event_at+3>intel_old_size) {intel_old_bad=1;break;}
+				intel_old_event_bytes[i]=2u+intel_old_expected[event_at+2];
+				if (event_at+1u+intel_old_event_bytes[i]>intel_old_size) {intel_old_bad=1;break;}
+				memcpy(intel_old_event[i],intel_old_expected+event_at+1,intel_old_event_bytes[i]);
+				event_at+=1u+intel_old_event_bytes[i];
 			}
+			if (!intel_old_events) intel_old_bad=1;
+			intel_old_position=event_at;
 			++intel_old_records;
 		}
 		if (sent_count < SENT_MAX) {
@@ -306,8 +315,7 @@ int btv_host_bridge_submit(unsigned int kind, const uint8_t *data,
 			sent[sent_count].length = bytes;
 			sent_count++;
 		}
-		if (fail_commands != 0 || (intel_old_usb_error && fake_intel_old && bytes >= 3 &&
-		                           data[1]==0xfc && (data[0]==0x8b || data[0]==0x8e)) ||
+		if (fail_commands != 0 || (intel_old_usb_error && fake_intel_old && intel_old_events) ||
 		    (bcm_usb_error && fake_bcm && bytes >= 3 &&
 		                           data[0]==0x4c && data[1]==0xfc)) {
 			if (fail_commands != 0) --fail_commands;
@@ -510,7 +518,7 @@ static const uint8_t *intel_load(const char *leaf, uint32_t *bytes)
 		}
 		fclose(f); *bytes=(uint32_t)n;
 		if (!strcmp(leaf,"bcm20703_hcd")) { bcm_expected=data; bcm_size=(size_t)n; }
-		if (!strcmp(leaf,"ibt_old_3168")) { intel_old_expected=data; intel_old_size=(size_t)n; }
+		if (!strncmp(leaf,"ibt_old_",8)) { intel_old_expected=data; intel_old_size=(size_t)n; }
 		if (strstr(leaf,"_sfi")!=NULL) fake_intel_expected=*bytes-(fake_intel_modern?964u:644u);
 		return data;
 	}
@@ -2115,6 +2123,9 @@ static void broadcom_startup(void)
 static void intel_old_startup(void)
 {
     unsigned int i;
+    static const uint8_t newer[]={0x37,8,0x10,0x22,0x50,0x19,0x14,0x0f,0};
+    static const uint8_t intel_7260[]={0x37,7,0x10,1,0,1,0x2d,0x0d,0};
+    static const uint8_t intel_7265[]={0x37,8,0x10,1,0x10,3,0x11,0x0e,0};
     printf("legacy Intel USB firmware startup\n");
     btc_intel_old_usb_probe=intel_selected;
     btc_intel_firmware=intel_load; btc_intel_firmware_release=intel_free;
@@ -2131,6 +2142,25 @@ static void intel_old_startup(void)
     CHECK("legacy Intel starts with reset, version and manufacturer mode",
           sent_count>=3 && opcode_of(0)==0x0c03 && opcode_of(1)==0xfc05 && opcode_of(2)==0xfc11);
     btc_stop(&core); for(i=0;i<10 && core.state!=BTC_OFF;++i) pump(1);
+    memcpy(intel_old_version,intel_7260,sizeof intel_7260);
+    intel_old_expected=NULL; intel_old_size=intel_old_position=intel_old_records=0;
+    sent_count=queue_head=queue_tail=0;
+    CHECK("Intel 7260 startup begins", btc_start(&core,(struct btc_profiles *)profiles_storage,&completion,clock_ms));
+    for(i=0;i<1500 && core.state!=BTC_READY && core.state!=BTC_FAILED;++i) pump(1);
+    CHECK("Intel 7260 multi-event image reaches Ready and is released",
+          core.state==BTC_READY && intel_old_records==93 && intel_old_position==intel_old_size &&
+          !intel_old_bad && intel_test_releases==2 && !strcmp(intel_test_leaf,"ibt_old_701"));
+    btc_stop(&core); for(i=0;i<10 && core.state!=BTC_OFF;++i) pump(1);
+    memcpy(intel_old_version,intel_7265,sizeof intel_7265);
+    intel_old_expected=NULL; intel_old_size=intel_old_position=intel_old_records=0;
+    sent_count=queue_head=queue_tail=0;
+    CHECK("Intel 7265 startup begins", btc_start(&core,(struct btc_profiles *)profiles_storage,&completion,clock_ms));
+    for(i=0;i<1500 && core.state!=BTC_READY && core.state!=BTC_FAILED;++i) pump(1);
+    CHECK("Intel 7265 multi-event image reaches Ready and is released",
+          core.state==BTC_READY && intel_old_records==159 && intel_old_position==intel_old_size &&
+          !intel_old_bad && intel_test_releases==3 && !strcmp(intel_test_leaf,"ibt_old_813"));
+    btc_stop(&core); for(i=0;i<10 && core.state!=BTC_OFF;++i) pump(1);
+    memcpy(intel_old_version,newer,sizeof newer);
     intel_old_missing=1; intel_old_position=intel_old_size=intel_old_records=0;
     sent_count=queue_head=queue_tail=0;
     CHECK("legacy Intel starts with missing firmware", btc_start(&core,(struct btc_profiles *)profiles_storage,&completion,clock_ms));
@@ -2146,7 +2176,7 @@ static void intel_old_startup(void)
     CHECK("a refused legacy Intel record stops without retry", core.state==BTC_FAILED &&
           core.error==(0x0400u|BTV_BOOT_CONTROLLER_ERROR) && intel_old_records==1);
     btc_stop(&core); for(i=0;i<10 && core.state!=BTC_OFF;++i) pump(1);
-    CHECK("a failed legacy Intel download releases its image", core.state==BTC_OFF && intel_test_releases==2);
+    CHECK("a failed legacy Intel download releases its image", core.state==BTC_OFF && intel_test_releases==4);
     intel_old_reject=0; intel_old_usb_error=1; intel_old_position=intel_old_size=intel_old_records=0;
     sent_count=queue_head=queue_tail=0;
     CHECK("legacy Intel starts before a failed USB command", btc_start(&core,(struct btc_profiles *)profiles_storage,&completion,clock_ms));
@@ -2154,7 +2184,7 @@ static void intel_old_startup(void)
     CHECK("failed legacy Intel USB transfer is not retried", core.state==BTC_FAILED &&
           core.error==0x0102u && intel_old_records==1);
     btc_stop(&core); for(i=0;i<10 && core.state!=BTC_OFF;++i) pump(1);
-    CHECK("legacy Intel USB failure releases the image", core.state==BTC_OFF && intel_test_releases==3);
+    CHECK("legacy Intel USB failure releases the image", core.state==BTC_OFF && intel_test_releases==5);
     btc_intel_old_usb_probe=NULL; btc_intel_firmware=NULL; btc_intel_firmware_release=NULL;
     fake_intel_old=full_controller=intel_old_reject=intel_old_usb_error=intel_test_use_real=0;
     intel_old_expected=NULL;

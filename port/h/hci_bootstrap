@@ -40,6 +40,8 @@ typedef struct btv_hci_bootstrap
     uint8_t intel_attempted, bcm_attempted;
     uint16_t intel_device_revision;
     uint32_t intel_cnvi_top, intel_cnvr_top;
+    uint32_t intel_old_event_offset;
+    uint8_t intel_old_image_id;
     const uint8_t *intel_config;
     uint32_t intel_config_bytes, intel_config_offset;
     uint16_t manufacturer, hci_revision, lmp_subversion;
@@ -73,6 +75,8 @@ enum btv_boot_vendor
  * The image stays caller-owned until this path leaves the vendor stages. */
 int btv_hci_intel_old_usb(uint16_t vendor, uint16_t product);
 int btv_hci_bootstrap_intel_old_probe(btv_hci_bootstrap *boot);
+/* The selected image leaf is available only after a supported version reply. */
+const char *btv_hci_intel_old_firmware_leaf(const btv_hci_bootstrap *boot);
 int btv_hci_bootstrap_intel_old_image(btv_hci_bootstrap *boot,
                                       const uint8_t *image, size_t bytes);
 

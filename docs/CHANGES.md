@@ -1,5 +1,14 @@
 # BluetoothVoice changes
 
+## Development build 1.28 (26 Dec 2026)
+
+* Extend the experimental legacy Intel loader to USB ID `8087:07dc` and six
+  more exact firmware revisions. Commands with multiple expected events wait
+  for all of them before continuing, with an inactivity timeout.
+* All seven supplied firmware files pass complete host simulations; the 7260
+  and 7265 paths also run through the core in simulated USB tests. Physical
+  Intel adapter and RISC OS hardware testing remains outstanding.
+
 ## Development build 1.27 (26 Dec 2026)
 
 * Add experimental firmware loading for the legacy Intel 7265/3168 USB IDs

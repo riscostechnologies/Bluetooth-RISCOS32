@@ -878,6 +878,84 @@ static void intel_old_firmware(void)
     free(image);
 }
 
+static void intel_old_multiple_revisions(void)
+{
+    static const struct { const char *leaf; uint8_t v[7]; unsigned int commands; } cases[] = {
+        {"ibt_old_701",{7,0x10,1,0x00,1,0x2d,0x0d},93},
+        {"ibt_old_702",{7,0x10,1,0x00,2,0x03,0x0d},109},
+        {"ibt_old_781",{7,0x10,1,0x80,1,0x2d,0x0d},97},
+        {"ibt_old_782",{7,0x10,1,0x80,2,0x03,0x0d},107},
+        {"ibt_old_812",{8,0x10,1,0x10,2,0x27,0x0d},128},
+        {"ibt_old_813",{8,0x10,1,0x10,3,0x11,0x0e},159},
+        {"ibt_old_3168",{8,0x10,0x22,0x50,0x19,0x14,0x0f},189}
+    };
+    static const uint8_t reset[]={0x0e,4,1,3,0x0c,0},mode[]={0x0e,4,1,0x11,0xfc,0};
+    unsigned int c;
+    CHECK("Intel 7260 identity is accepted",btv_hci_intel_old_usb(0x8087,0x07dc));
+    for (c=0;c<sizeof cases/sizeof cases[0];++c)
+    {
+        btv_hci_bootstrap b, copy;
+        uint8_t version[]={0x0e,13,1,5,0xfc,0,0x37,0,0,0,0,0,0,0,0};
+        uint8_t command[260], event[260];
+        uint8_t *image; size_t bytes=0, at, n; unsigned int records=0, multi=0;
+        int ok=1;
+        image=read_fixture(cases[c].leaf,&bytes);
+        CHECK("legacy revision image exists",image!=NULL);
+        if (!image) continue;
+        memcpy(version+7,cases[c].v,7);
+        btv_hci_bootstrap_start(&b,1,0);
+        ok=btv_hci_bootstrap_intel_old_probe(&b) && btv_hci_bootstrap_sent(&b,2) &&
+           btv_hci_bootstrap_event(&b,reset,sizeof reset,3)==1 && btv_hci_bootstrap_sent(&b,4) &&
+           btv_hci_bootstrap_event(&b,version,sizeof version,5)==1 &&
+           btv_hci_intel_old_firmware_leaf(&b)!=NULL &&
+           !strcmp(btv_hci_intel_old_firmware_leaf(&b),cases[c].leaf) &&
+           btv_hci_bootstrap_intel_old_image(&b,image,bytes) &&
+           btv_hci_bootstrap_sent(&b,6) && btv_hci_bootstrap_event(&b,mode,sizeof mode,7)==1;
+        while (ok && b.vendor==BTV_VENDOR_INTEL_OLD_DOWNLOAD && records<200)
+        {
+            unsigned int num=0;
+            at=b.patch_sent; n=btv_hci_bootstrap_command(&b,command,sizeof command);
+            if (n!=3u+image[at+3] || memcmp(command,image+at+1,n) ||
+                !btv_hci_bootstrap_sent(&b,8+records*3)) {ok=0;break;}
+            at+=1u+n;
+            while (at<bytes && image[at]==2)
+            {
+                n=2u+image[at+2]; memcpy(event,image+at+1,n);
+                if (event[0]==0x0e) event[2]=2;
+                if (event[0]==0x0f) event[3]=2;
+                if (btv_hci_bootstrap_event(&b,event,n,9+records*3)!=1) {ok=0;break;}
+                at+=1u+n; ++num;
+                if (at<bytes && image[at]==2)
+                {
+                    static const uint8_t unrelated[]={0xff,2,0x20,0};
+                    uint8_t bad_vendor[]={0xff,2,0x19,1};
+                    copy=b;
+                    if (!b.awaiting || btv_hci_bootstrap_command(&b,command,sizeof command)!=0 ||
+                        btv_hci_bootstrap_event(&copy,unrelated,sizeof unrelated,9+records*3)!=0 ||
+                        !copy.awaiting) ok=0;
+                    if (c==0)
+                    {
+                        copy=b;
+                        CHECK("unexpected matching Intel vendor response fails",
+                              btv_hci_bootstrap_event(&copy,bad_vendor,sizeof bad_vendor,9+records*3)<0 &&
+                              copy.error==BTV_BOOT_BAD_EVENT);
+                        copy=b;
+                        btv_hci_bootstrap_tick(&copy,9+records*3+5000);
+                        CHECK("missing second Intel event times out",copy.stage==BTV_BOOT_FAILED &&
+                              copy.error==BTV_BOOT_TIMEOUT);
+                    }
+                }
+            }
+            if (num>1) ++multi;
+            ++records;
+        }
+        CHECK("whole revision image and ordered responses reach patch activation",
+              ok && records==cases[c].commands && b.patch_sent==bytes &&
+              b.vendor==BTV_VENDOR_INTEL_OLD_EXIT && (c==6 || multi==1));
+        free(image);
+    }
+}
+
 static void intel_firmware_selection(void)
 {
     static const uint8_t legacy[] = {0x0e,13,1,0x05,0xfc,0,0x37,0x0b,1,6,2,0,0,0,0};
@@ -1507,6 +1585,7 @@ int main(void)
     mediatek_real_fixture_checks();
     intel_bootstrap();
     intel_old_firmware();
+    intel_old_multiple_revisions();
     intel_firmware_selection();
     intel_transfer_checks();
     intel_sfi_checks();

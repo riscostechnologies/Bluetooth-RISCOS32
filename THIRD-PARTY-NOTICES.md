@@ -192,10 +192,10 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ## Intel Bluetooth firmware
 
 The Intel firmware and configuration files are unmodified redistributable
-binaries from linux-firmware. `ibt_old_3168` is the original
-`intel/ibt-hw-37.8.10-fw-22.50.19.14.f.bseq` from the installed
-`linux-firmware-intel-wireless` package `20260915.git1522c78a-0ubuntu1.1`.
-Their licence is reproduced below.
+binaries from linux-firmware. The seven `ibt_old_*` files are from the
+installed `linux-firmware-intel-wireless` package
+`20260915.git1522c78a-0ubuntu1.1`; their original filenames and hashes are
+listed in `docs/HCI-BOOTSTRAP.md`. Their licence is reproduced below.
 
 Copyright © 2014, Intel Corporation.
 All rights reserved.

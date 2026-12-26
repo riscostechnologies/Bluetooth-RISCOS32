@@ -2422,8 +2422,9 @@ static void boot_pump(btc_core *core)
     if (core->boot.vendor == BTV_VENDOR_INTEL_OLD_NEED_IMAGE)
     {
         uint32_t image_bytes = 0;
-        const uint8_t *image = btc_intel_firmware != NULL && btc_intel_firmware_release != NULL ?
-            btc_intel_firmware("ibt_old_3168", &image_bytes) : NULL;
+        const char *leaf = btv_hci_intel_old_firmware_leaf(&core->boot);
+        const uint8_t *image = leaf != NULL && btc_intel_firmware != NULL && btc_intel_firmware_release != NULL ?
+            btc_intel_firmware(leaf, &image_bytes) : NULL;
         if (image == NULL || !btv_hci_bootstrap_intel_old_image(&core->boot, image, image_bytes))
         {
             if (image != NULL) btc_intel_firmware_release(image);

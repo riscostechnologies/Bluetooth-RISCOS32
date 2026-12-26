@@ -68,23 +68,38 @@ The HCD command framing and timing follow the published
 
 ## Experimental legacy Intel USB startup
 
-USB IDs `8087:0a2a` and `8087:0aa7` identify older Intel Bluetooth devices.
-After an initial reset, the legacy version query identifies the hardware and
-whether it already has a patch. An unpatched controller must report hardware
-`37.8.10` and firmware `22.50.19.14.f` (values in hexadecimal) to receive the
-supplied `ibt_old_3168` image. Other unpatched versions fail before entering
-manufacturer mode. Already-patched `37.8.10` controllers skip the download.
+USB IDs `8087:07dc`, `8087:0a2a` and `8087:0aa7` identify older Intel
+Bluetooth devices. After an initial reset, the legacy version query identifies
+the hardware and whether it already has a patch. An unpatched controller must
+report one of the exact hardware and firmware versions in the filenames below
+(values are hexadecimal); other versions fail before entering manufacturer
+mode. Already-patched `37.7.10` and `37.8.10` controllers skip the download.
+Reports of a [7260 with 07dc](https://battlepenguin.com/tech/review-clearfog-pro/)
+and a [7265 with 0a2a](https://lists.openwall.net/linux-kernel/2021/12/02/978)
+show these version and image combinations on physical devices, though not on
+RISC OS.
 
-The unmodified image is `ibt-hw-37.8.10-fw-22.50.19.14.f.bseq` from the
-installed `linux-firmware-intel-wireless` package
-`20260915.git1522c78a-0ubuntu1.1`; SHA-256:
-`4a95c20b26d159452c56ef888a18c6e08f9b71611d2cd66d02c6e2725767de61`.
-Before enabling manufacturer mode, the loader checks its length, CRC and
-complete command/event framing. It sends one command at a time and validates
-the corresponding event, then exits manufacturer mode with patch activation.
-The caller retains the image until the sequence finishes or stops.
+The unmodified images are from the installed `linux-firmware-intel-wireless`
+package `20260915.git1522c78a-0ubuntu1.1`:
 
-Host tests exercise the complete image through the bootstrap and core,
+| RISC OS leaf | Original Intel firmware filename | SHA-256 |
+| --- | --- | --- |
+| `ibt_old_701` | `ibt-hw-37.7.10-fw-1.0.1.2d.d.bseq` | `8f9c63fec0e007cc46962fb7b337b40d6096e24e7bd3d23e292078d414306d53` |
+| `ibt_old_702` | `ibt-hw-37.7.10-fw-1.0.2.3.d.bseq` | `c8c35356321afec51f1f557997e53bbe38368797ebd72b23db33ee1bf073de44` |
+| `ibt_old_781` | `ibt-hw-37.7.10-fw-1.80.1.2d.d.bseq` | `6b613734e16ca3fd1d5bfeab9ce46f0ac4dde5c1fd0eba91df597b5194360c60` |
+| `ibt_old_782` | `ibt-hw-37.7.10-fw-1.80.2.3.d.bseq` | `566f46e1531eac3aacde0213a0800f95952eee059d4af1354a3ab2d14df000d6` |
+| `ibt_old_812` | `ibt-hw-37.8.10-fw-1.10.2.27.d.bseq` | `c5a52ca5ef578669cf3696096541f2608ba12af792dccf32a9accaa806964f94` |
+| `ibt_old_813` | `ibt-hw-37.8.10-fw-1.10.3.11.e.bseq` | `25c925605ebb06751719a17543f4421f7dc26c5f4074abce0ec6fbe67feeb8e1` |
+| `ibt_old_3168` | `ibt-hw-37.8.10-fw-22.50.19.14.f.bseq` | `4a95c20b26d159452c56ef888a18c6e08f9b71611d2cd66d02c6e2725767de61` |
+
+Before enabling manufacturer mode, the loader checks the selected image's
+length, CRC and complete command/event framing. It sends one command at a
+time and waits for all of that command's expected events, then exits
+manufacturer mode with patch activation. The caller retains the image until
+the sequence finishes or stops.
+
+Host tests exercise all seven complete images through the bootstrap and three
+through the core,
 including missing or changed firmware and controller rejection. This path has
 not been verified on a physical Intel adapter or RISC OS machine. The BSEQ
 container and startup sequence are described in Fuchsia's BSD-licensed
