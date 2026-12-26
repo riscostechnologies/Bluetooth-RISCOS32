@@ -30,6 +30,16 @@ The code passes host, ASan/UBSan and isolated RISC OS guest execution using
 all six actual alternate settings and malformed/truncated variants. Endpoint
 selection is not evidence of submitted USB transfers or a voice connection.
 
+The selector also recognises a Bluetooth Interface Association Descriptor
+in a full-speed composite device. It selects the HCI and SCO interfaces from
+that association, rejects overlapping or ambiguous associations, and addresses
+HCI commands to the selected interface (`0x21`, with its interface number in
+`wIndex`). Standalone devices retain device-recipient requests (`0x20`).
+This follows the [Bluetooth Core USB transport specification, sections 2.2
+and 6](https://www.bluetooth.com/wp-content/uploads/Files/Specification/HTML/Core_v6.3/out/en/host-controller-interface/usb-transport-layer.html).
+Synthetic descriptor, request-word and stream-opening tests pass on the host;
+composite hardware and USBDriver's behaviour with it remain unverified.
+
 ## RISC OS USB interface
 
 The authoritative USBDriver repository is:

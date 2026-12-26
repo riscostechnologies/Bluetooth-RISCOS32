@@ -332,14 +332,17 @@ static int gbpb(int handle, uint8_t *data, uint32_t bytes, int output,
     return 1;
 }
 
-static int control_submit(const char *device, uint8_t *data, uint32_t bytes,
+static int control_submit(const btv_usb_device *device, uint8_t *data, uint32_t bytes,
                           volatile uint8_t **status)
 {
+    uint32_t request_word, length_word;
+    if (!btv_usb_command_setup(&device->endpoints, bytes, &request_word, &length_word))
+        return 0;
     register uint32_t r0 __asm("r0") = DEVICEFS_USB_REQUEST;
-    register uint32_t r1 __asm("r1") = (uint32_t)device;
+    register uint32_t r1 __asm("r1") = (uint32_t)device->name;
     register uint32_t r2 __asm("r2") = 0;
-    register uint32_t r3 __asm("r3") = 0x20;
-    register uint32_t r4 __asm("r4") = bytes << 16;
+    register uint32_t r3 __asm("r3") = request_word;
+    register uint32_t r4 __asm("r4") = length_word;
     register uint32_t r5 __asm("r5") = (uint32_t)data;
     register uint32_t r6 __asm("r6") = USB_REQUEST_POLL;
     register uint32_t r7 __asm("r7") = 0;
@@ -548,15 +551,15 @@ int btv_native_usb_open(btv_native_usb *transport)
         transport->removed)
         return 0;
     if (!btv_usb_stream_path(event_path, sizeof(event_path),
-            transport->device.name, 0, 0,
+            transport->device.name, transport->device.endpoints.hci_interface, 0,
             (uint8_t)(transport->device.endpoints.event_in & 15u),
             BTV_USB_STREAM_INTERRUPT, EVENT_BUFFER_BYTES, 1) ||
         !btv_usb_stream_path(acl_in_path, sizeof(acl_in_path),
-            transport->device.name, 0, 0,
+            transport->device.name, transport->device.endpoints.hci_interface, 0,
             (uint8_t)(transport->device.endpoints.acl_in & 15u),
             BTV_USB_STREAM_BULK, STREAM_BUFFER_BYTES, 1) ||
         !btv_usb_stream_path(acl_out_path, sizeof(acl_out_path),
-            transport->device.name, 0, 0,
+            transport->device.name, transport->device.endpoints.hci_interface, 0,
             (uint8_t)(transport->device.endpoints.acl_out & 15u),
             BTV_USB_STREAM_BULK, STREAM_BUFFER_BYTES, 1))
         return 0;
@@ -639,11 +642,11 @@ int btv_native_usb_voice(btv_native_usb *transport, uint8_t alternate)
     if (!find_alternate(transport, alternate, &selected) ||
         selected.endpoints.sco_in == 0 || selected.endpoints.sco_out == 0 ||
         !btv_usb_isoc_stream_path(input_path, sizeof(input_path),
-            selected.name, 1, alternate,
+            selected.name, selected.endpoints.voice_interface, alternate,
             (uint8_t)(selected.endpoints.sco_in & 15u),
             STREAM_BUFFER_BYTES, selected.endpoints.sco_in_packet) ||
         !btv_usb_isoc_stream_path(output_path, sizeof(output_path),
-            selected.name, 1, alternate,
+            selected.name, selected.endpoints.voice_interface, alternate,
             (uint8_t)(selected.endpoints.sco_out & 15u),
             STREAM_BUFFER_BYTES, selected.endpoints.sco_out_packet))
         return BTV_HOST_BRIDGE_UNSUPPORTED;
@@ -702,7 +705,7 @@ int btv_native_usb_submit(btv_native_usb *transport, unsigned int kind,
     if (ticket == NULL) return BTV_HOST_BRIDGE_BUSY;
     if (data != NULL) memcpy(ticket->data, data, bytes);
     if (kind == BTV_HOST_BRIDGE_COMMAND &&
-        !control_submit(transport->device.name, ticket->data, bytes,
+        !control_submit(&transport->device, ticket->data, bytes,
                         &ticket->control_status))
     {
         memset(ticket, 0, sizeof(*ticket));
@@ -1005,7 +1008,7 @@ static int close_links(btv_native_usb *transport)
             transport->close_command[4] = (uint8_t)(handle >> 8);
             transport->close_command[5] = 0x13;   /* Remote user terminated */
             if (!transport->async_control ||
-                !control_submit(transport->device.name,
+                !control_submit(&transport->device,
                                 transport->close_command, 6,
                                 &transport->close_status))
             {

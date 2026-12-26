@@ -23,6 +23,9 @@ typedef struct btv_usb_endpoints
     uint16_t acl_out_packet;
     uint16_t sco_in_packet;
     uint16_t sco_out_packet;
+    uint8_t hci_interface;
+    uint8_t voice_interface;
+    uint8_t composite;       /* Bluetooth function was identified by an IAD */
 } btv_usb_endpoints;
 
 enum btv_usb_result
@@ -32,10 +35,14 @@ enum btv_usb_result
     BTV_USB_READY = 1
 };
 
-/* Standard USB Bluetooth layout: HCI on interface 0 alternate 0, optional
- * SCO on interface 1. READY at alternate 0 may omit SCO or describe
- * zero-bandwidth SCO endpoints; it does not establish active voice support.
+/* Standard standalone or IAD composite Bluetooth layout: HCI on the first
+ * interface at alternate 0, optional SCO on the next. READY at alternate 0
+ * may omit SCO or describe zero-bandwidth SCO endpoints; it does not
+ * establish active voice support.
  * On failure output is unchanged. No input pointer is retained. */
 int btv_usb_select(const uint8_t *configuration, size_t bytes,
                     uint8_t alternate, btv_usb_endpoints *output);
+/* DeviceFS USB request words for an HCI command, with the proper recipient. */
+int btv_usb_command_setup(const btv_usb_endpoints *ep, uint32_t length,
+                          uint32_t *r3, uint32_t *r4);
 #endif

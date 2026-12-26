@@ -9,6 +9,7 @@
 #include "check.h"
 #include "btuartcalc.h"
 #include "usb_service.h"
+#include "usb_stream_path.h"
 #include "rtl_firmware.h"
 #include "hci_bootstrap.h"
 
@@ -237,6 +238,82 @@ static void usb_checks(void)
     CHECK("truncated descriptor rejected", btv_usb_select(config, sizeof config - 1, 0, &ep) == BTV_USB_INVALID);
 }
 
+static void composite_usb_checks(void)
+{
+    /* An unrelated interface 0 precedes a Bluetooth IAD at interfaces 2/3. */
+    static const uint8_t config[] = {
+        9,2,88,0,3,1,0,0x80,50,
+        9,4,0,0,0,0xff,0,0,0,
+        8,11,2,2,0xe0,1,1,0,
+        9,4,2,0,3,0xe0,1,1,0,
+        7,5,0x81,3,16,0,1,
+        7,5,0x82,2,64,0,0,
+        7,5,0x02,2,64,0,0,
+        9,4,3,0,0,0xe0,1,1,0,
+        9,4,3,2,2,0xe0,1,1,0,
+        7,5,0x83,1,17,0,1,
+        7,5,0x03,1,17,0,1
+    };
+    uint8_t record[160] = {0};
+    uint8_t *device = record + 32, *cfg = device + 18;
+    size_t bytes = 32 + 18 + sizeof config;
+    btv_usb_device result, untouched;
+    btv_usb_endpoints ep;
+    uint32_t r3, r4;
+    char path[128];
+    record[0] = (uint8_t)bytes; record[2] = 32;
+    memcpy(record + 4, "USB456", 7);
+    record[24] = 1; record[25] = 3; record[28] = 2;
+    device[0] = 18; device[1] = 1;
+    device[4] = 0xef; device[5] = 2; device[6] = 1;
+    memcpy(cfg, config, sizeof config);
+    CHECK("composite Bluetooth IAD is discovered", btv_usb_service_decode(record, bytes, 0, &result) == BTV_USB_READY &&
+          result.endpoints.composite && result.endpoints.hci_interface == 2 &&
+          result.endpoints.voice_interface == 3 && result.endpoints.acl_in == 0x82);
+    CHECK("composite SCO alternate is associated with the same function",
+          btv_usb_service_decode(record, bytes, 2, &result) == BTV_USB_READY &&
+          result.endpoints.sco_in == 0x83 && result.endpoints.sco_out_packet == 17);
+    CHECK("composite HCI control targets its interface",
+          btv_usb_command_setup(&result.endpoints, 3, &r3, &r4) && r3 == 0x21 && r4 == 0x00030002);
+    CHECK("composite event stream opens the selected interface",
+          btv_usb_stream_path(path, sizeof path, result.name, result.endpoints.hci_interface,
+                              0, result.endpoints.event_in & 15, BTV_USB_STREAM_INTERRUPT, 4096, 1) &&
+          strstr(path, "interface2;alternate0;endpoint1;interrupt") != NULL);
+    memset(&ep, 0, sizeof ep);
+    CHECK("standalone HCI control still targets the device",
+          btv_usb_command_setup(&ep, 3, &r3, &r4) && r3 == 0x20 && r4 == 0x00030000);
+    r3 = 0x55; r4 = 0xaa;
+    CHECK("oversized control request leaves setup untouched",
+          !btv_usb_command_setup(&ep, 65536u, &r3, &r4) && r3 == 0x55 && r4 == 0xaa);
+    memset(&result, 0x5a, sizeof result); untouched = result;
+    cfg[21] = 1;
+    CHECK("one-interface Bluetooth association is rejected without publishing",
+          btv_usb_service_decode(record, bytes, 0, &result) == BTV_USB_UNSUPPORTED &&
+          memcmp(&result, &untouched, sizeof result) == 0);
+    cfg[20] = 255; cfg[21] = 2;
+    CHECK("overflowing IAD range is rejected", btv_usb_service_decode(record, bytes, 0, &result) == BTV_USB_INVALID);
+    memcpy(cfg, config, sizeof config);
+    cfg[22] = 0xff;
+    CHECK("non-Bluetooth association is not mistaken for a controller",
+          btv_usb_service_decode(record, bytes, 0, &result) == BTV_USB_UNSUPPORTED);
+    memcpy(cfg, config, sizeof config);
+    cfg[28] = 4;
+    CHECK("HCI interface must agree with its association",
+          btv_usb_service_decode(record, bytes, 0, &result) == BTV_USB_UNSUPPORTED);
+    memcpy(cfg, config, sizeof config);
+    cfg[61] = 0xff;
+    CHECK("associated voice interface must belong to the Bluetooth function",
+          btv_usb_service_decode(record, bytes, 0, &result) == BTV_USB_UNSUPPORTED);
+    memcpy(cfg, config, sizeof config);
+    memcpy(cfg + sizeof config, config + 18, 8);
+    cfg[2] = (uint8_t)(sizeof config + 8); record[0] = (uint8_t)(bytes + 8);
+    CHECK("ambiguous multiple Bluetooth IADs are rejected",
+          btv_usb_service_decode(record, bytes + 8, 0, &result) == BTV_USB_UNSUPPORTED);
+    cfg[sizeof config + 4] = 0xff;
+    CHECK("overlapping associations for different functions are rejected",
+          btv_usb_service_decode(record, bytes + 8, 0, &result) == BTV_USB_INVALID);
+}
+
 int main(void)
 {
     static struct h4_rx p;
@@ -307,6 +384,7 @@ int main(void)
     at = 0;
     CHECK("a record running past the end", !hcd_next(hcd, 5, &at, &op, &pp, &pl));
     usb_checks();
+    composite_usb_checks();
     realtek_checks();
     realtek_fragments(252u);
     realtek_fragments(252u * 130u + 7u);

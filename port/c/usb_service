@@ -49,11 +49,12 @@ int btv_usb_service_decode(const uint8_t *record, size_t bytes,
     device = record + offset;
     if (device[0] < 18 || device[0] > total - offset || device[1] != USB_DEVICE_DESCRIPTOR)
         return BTV_USB_INVALID;
-    /* Class can be on the device or on its interfaces.  In either case
-     * btv_usb_select verifies interface 0's Bluetooth class and endpoints. */
+    /* Composite devices use the USB IAD class; the matching Bluetooth IAD
+     * and its HCI interface are verified by btv_usb_select below. */
     if (record[28] != USB_FULL_SPEED ||
         !((device[4] == 0xe0 && device[5] == 1 && device[6] == 1) ||
-          (device[4] == 0 && device[5] == 0 && device[6] == 0)))
+          (device[4] == 0 && device[5] == 0 && device[6] == 0) ||
+          (device[4] == 0xef && device[5] == 2 && device[6] == 1)))
         return BTV_USB_UNSUPPORTED;
     memset(&result, 0, sizeof(result));
     memcpy(result.name, record + 4, name_length);
@@ -68,6 +69,8 @@ int btv_usb_service_decode(const uint8_t *record, size_t bytes,
     status = btv_usb_select(record + offset, total - offset, alternate, &result.endpoints);
     if (status != BTV_USB_READY)
         return status;
+    if (device[4] == 0xef && !result.endpoints.composite)
+        return BTV_USB_UNSUPPORTED;
     *output = result;
     return BTV_USB_READY;
 }

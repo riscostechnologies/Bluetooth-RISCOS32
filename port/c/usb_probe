@@ -146,7 +146,8 @@ static int open_stream(const btv_usb_device *device, unsigned int endpoint,
     enum btv_usb_stream_kind kind;
     kind = strcmp(type, "interrupt") == 0 ? BTV_USB_STREAM_INTERRUPT :
                                            BTV_USB_STREAM_BULK;
-    if (!btv_usb_stream_path(path, sizeof(path), device->name, 0, 0,
+    if (!btv_usb_stream_path(path, sizeof(path), device->name,
+                             device->endpoints.hci_interface, 0,
                              (uint8_t)(endpoint & 15u), kind, 4096, 1))
     {
         printf("FAIL: building %s endpoint path\n", type);
@@ -260,11 +261,14 @@ static int send_command(int devicefs_swi, const btv_usb_device *device,
     _kernel_oserror *error;
     volatile uint8_t *status;
     uint16_t opcode;
+    uint32_t request_word, length_word;
+    if (!btv_usb_command_setup(&device->endpoints, (uint32_t)bytes,
+                               &request_word, &length_word)) return 0;
     memset(&registers, 0, sizeof(registers));
     registers.r[0] = (int)DEVICEFS_USB_REQUEST;
     registers.r[1] = (int)device->name;
-    registers.r[3] = 0x20; /* Host-to-device, Class, Device; bRequest zero. */
-    registers.r[4] = (int)((uint32_t)bytes << 16);
+    registers.r[3] = (int)request_word;
+    registers.r[4] = (int)length_word;
     registers.r[5] = (int)command;
     registers.r[6] = USB_REQUEST_POLL;
     error = _kernel_swi(devicefs_swi, &registers, &registers);
@@ -913,8 +917,10 @@ int main(int argc, char **argv)
         {
             if (bluetooth == 0) selected = device;
             ++bluetooth;
-            printf("Bluetooth controller %s %04X:%04X bus=%u address=%u event=%02X ACL=%02X/%02X\n",
+            printf("Bluetooth controller %s %04X:%04X bus=%u address=%u HCI-interface=%u SCO-interface=%u composite=%u event=%02X ACL=%02X/%02X\n",
                    device.name, device.vendor, device.product, device.bus, device.address,
+                   device.endpoints.hci_interface, device.endpoints.voice_interface,
+                   device.endpoints.composite,
                    device.endpoints.event_in, device.endpoints.acl_in, device.endpoints.acl_out);
         }
         else
@@ -940,6 +946,11 @@ int main(int argc, char **argv)
         failed = 1;
     else if (bisect && !native_hci_bisect(&selected))
         failed = 1;
+    else if ((iso_test || iso_open) && selected.endpoints.composite)
+    {
+        puts("ISO diagnostic is limited to the standalone test adapter");
+        failed = 1;
+    }
     else if (iso_test && !native_iso_test(&selected))
         failed = 1;
     else if (iso_open)

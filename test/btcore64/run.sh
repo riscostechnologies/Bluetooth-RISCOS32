@@ -17,7 +17,7 @@ run hidmap "-x c $T/hidmap.c" hid_report hid_input
 run hid "-x c $T/hid.c" hid_input
 run pure "$(for f in $T/pure.c $T/test_*.c; do printf -- '-x c %s ' $f; done)" hci_inquiry hci_pairing hci_security hci_frame l2cap_signal l2cap_channel l2cap_dispatch acl_transmit acl_receive acl_link sdp_query sdp_record sdp_data sdp_session
 run sbc "-x c $T/sbc.c" sbc_encoder
-run uart "-x c $T/uart.c" btuartcalc usb_transport usb_service rtl_firmware hci_bootstrap hci_frame hci_version
+run uart "-x c $T/uart.c" btuartcalc usb_transport usb_service usb_stream_path rtl_firmware hci_bootstrap hci_frame hci_version
 
 # Compile the actual discovery/selection functions with fake service records.
 # Their surrounding platform calls use ARM SWIs and cannot run on the host.
@@ -27,7 +27,7 @@ import sys
 base = Path(sys.argv[1])
 usb=(base / 'port/c/native_usb').read_text()
 host=(base / 'port/c/host_bridge').read_text()
-usb=usb[usb.index('int btv_native_usb_inspect('):usb.index('int btv_native_usb_open(')]
+usb=usb[usb.index('int btv_native_usb_inspect('):usb.index('int btv_native_usb_voice(')]
 host=host[host.index('int btv_host_bridge_inspect('):host.index('static int result_call(')]
 pre=r'''
 #include <stdio.h>
@@ -35,11 +35,27 @@ pre=r'''
 #include <string.h>
 #include <assert.h>
 #include "native_usb.h"
+#include "usb_stream_path.h"
+#define EVENT_BUFFER_BYTES 16384u
+#define STREAM_BUFFER_BYTES 4096u
+#define CLOSE_START 0u
 enum bridge_backend { BRIDGE_NONE, BRIDGE_HOST, BRIDGE_NATIVE, BRIDGE_UART, BRIDGE_RO5 };
 static enum bridge_backend selected_backend;
 static btv_native_usb native_backend;
 static unsigned char nodes[3][128];
 static int n_nodes, freed, service_ok=1, pine, pi, pine_open, pi_open;
+static char opened_paths[3][128];
+static int n_opened;
+static int open_handle(const char *path, int output) {
+    (void)output;
+    if (n_opened >= 3) return 0;
+    strcpy(opened_paths[n_opened], path);
+    return ++n_opened;
+}
+static void close_handle(int handle) { (void)handle; }
+static int devicefs_handle(const char *device, int stream, uint32_t *owner, uint32_t *result) {
+    (void)device; *owner = 1; *result = (uint32_t)stream; return 1;
+}
 static int service_connected(uint8_t **out) { *out = n_nodes ? nodes[0] : NULL; return service_ok; }
 static int free_service_record(uint8_t *p) { (void)p; freed++; return 1; }
 static int supports_async_control(const char *name) { return !strcmp(name, "USB2"); }
@@ -84,11 +100,19 @@ int main(void) {
     setup(0,NULL,NULL); assert(!btv_host_bridge_inspect(&info) && selected_backend==BRIDGE_NONE);
     reset(); setup(1,"USB2",NULL); selected_backend=BRIDGE_NATIVE; native_backend.opened=1; native_backend.async_control=1;
     assert(btv_host_bridge_inspect(&info) && selected_backend==BRIDGE_NATIVE && freed==0);
-    puts("adapter selection: multiple USB, built-in fallback, absent adapters and open backend passed");
+    reset(); setup(1,"USB2",NULL); assert(btv_host_bridge_inspect(&info));
+    native_backend.device.endpoints.hci_interface = 2;
+    native_backend.device.endpoints.composite = 1;
+    n_opened=0;
+    assert(btv_native_usb_open(&native_backend) && n_opened==3);
+    assert(strstr(opened_paths[0], "interface2;alternate0;endpoint1;interrupt") &&
+           strstr(opened_paths[1], "interface2;alternate0;endpoint2;bulk") &&
+           strstr(opened_paths[2], "interface2;alternate0;endpoint2;bulk"));
+    puts("adapter selection and composite stream opening passed");
     return 0;
 }
 '''
 Path(sys.argv[2]).write_text(pre+usb+host+post)
 PYTEST
-gcc $CF -std=c99 "$O/selection.c" $(src usb_service usb_transport) -o "$O/selection"
+gcc $CF -std=c99 "$O/selection.c" $(src usb_service usb_transport usb_stream_path) -o "$O/selection"
 "$O/selection"

@@ -4,6 +4,7 @@
  * File:        usb_transport
  * Purpose:     Bounds-checked USB Bluetooth endpoint discovery.
  * Reference:   NetBSD ubt_attach endpoint roles; pinned in upstream manifest.
+ *              Bluetooth Core 6.3, HCI USB transport sections 2.2 and 6.
  ******************************************************************/
 #include "usb_transport.h"
 #include <string.h>
@@ -11,6 +12,7 @@
 #define USB_CONFIG 2
 #define USB_INTERFACE 4
 #define USB_ENDPOINT 5
+#define USB_ASSOCIATION 11
 #define USB_BULK 2
 #define USB_INTERRUPT 3
 #define USB_ISOCHRONOUS 1
@@ -31,6 +33,7 @@ int btv_usb_select(const uint8_t *configuration, size_t bytes,
     size_t total, offset, length;
     unsigned int interface_kind, expected, seen, address, type, packet, endpoint_mask;
     unsigned int have_interface, have_hci, have_voice, hci_roles, voice_roles, bit;
+    uint8_t associated[32];
     const uint8_t *descriptor;
     if (configuration == NULL || output == NULL || bytes < 9 ||
         configuration[0] < 9 || configuration[1] != USB_CONFIG)
@@ -39,8 +42,43 @@ int btv_usb_select(const uint8_t *configuration, size_t bytes,
     if (total > bytes || total < configuration[0] || configuration[5] == 0)
         return BTV_USB_INVALID;
     memset(&found, 0, sizeof(found));
+    memset(associated, 0, sizeof associated);
     found.configuration = configuration[5];
     found.voice_alternate = alternate;
+    found.voice_interface = 1;
+    /* A composite controller's IAD identifies the associated interfaces.
+     * Reject ambiguity rather than addressing the wrong function. */
+    offset = configuration[0];
+    while (offset < total)
+    {
+        if (total - offset < 2) return BTV_USB_INVALID;
+        descriptor = configuration + offset;
+        length = descriptor[0];
+        if (length < 2 || length > total - offset) return BTV_USB_INVALID;
+        if (descriptor[1] == USB_ASSOCIATION)
+        {
+            unsigned int first, count;
+            if (length < 8) return BTV_USB_INVALID;
+            first = descriptor[2]; count = descriptor[3];
+            if (count == 0 || first + count > 256u) return BTV_USB_INVALID;
+            if (descriptor[4] == USB_CLASS_WIRELESS && descriptor[5] == 1 &&
+                descriptor[6] == 1)
+            {
+                if (found.composite || count < 2) return BTV_USB_UNSUPPORTED;
+                found.composite = 1;
+                found.hci_interface = (uint8_t)first;
+                found.voice_interface = (uint8_t)(first + 1u);
+            }
+            while (count-- != 0)
+            {
+                unsigned int mask = 1u << (first & 7u);
+                if (associated[first >> 3] & mask) return BTV_USB_INVALID;
+                associated[first >> 3] |= (uint8_t)mask;
+                ++first;
+            }
+        }
+        offset += length;
+    }
     interface_kind = expected = seen = endpoint_mask = have_interface = 0;
     have_hci = have_voice = hci_roles = voice_roles = 0;
     offset = configuration[0];
@@ -59,13 +97,18 @@ int btv_usb_select(const uint8_t *configuration, size_t bytes,
             have_interface = 1;
             expected = descriptor[4];
             seen = endpoint_mask = interface_kind = 0;
-            if (descriptor[2] == 0 && descriptor[3] == 0)
+            if (found.composite && descriptor[2] == found.voice_interface &&
+                descriptor[3] == alternate &&
+                (descriptor[5] != USB_CLASS_WIRELESS || descriptor[6] != 1 ||
+                 descriptor[7] != 1))
+                return BTV_USB_UNSUPPORTED;
+            if (descriptor[2] == found.hci_interface && descriptor[3] == 0)
             {
                 if (have_hci++)
                     return BTV_USB_INVALID;
                 interface_kind = 1;
             }
-            else if (descriptor[2] == 1 && descriptor[3] == alternate &&
+            else if (descriptor[2] == found.voice_interface && descriptor[3] == alternate &&
                      descriptor[5] == USB_CLASS_WIRELESS &&
                      descriptor[6] == 1 && descriptor[7] == 1)
             {
@@ -153,4 +196,13 @@ int btv_usb_select(const uint8_t *configuration, size_t bytes,
         return BTV_USB_UNSUPPORTED;
     *output = found;
     return BTV_USB_READY;
+}
+
+int btv_usb_command_setup(const btv_usb_endpoints *ep, uint32_t length,
+                          uint32_t *r3, uint32_t *r4)
+{
+    if (ep == NULL || r3 == NULL || r4 == NULL || length > 65535u) return 0;
+    *r3 = ep->composite ? 0x21u : 0x20u;
+    *r4 = (length << 16) | (ep->composite ? ep->hci_interface : 0u);
+    return 1;
 }
