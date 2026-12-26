@@ -170,6 +170,11 @@ typedef struct btv_hid_keyboard
 {
     uint8_t last[8];  /* previous accepted report (modifiers, 0, keys) */
     uint8_t down[16]; /* non-modifier key numbers < 128 reported down */
+    /* Report IDs have independent state; combine them before emitting keys. */
+    struct {
+        uint8_t used, id, modifiers;
+        uint8_t keys[32];
+    } reports[8];
 } btv_hid_keyboard;
 
 #define BTV_HID_MOUSE_PAN_BYTE4 1u /* report byte 4 is AC Pan */
@@ -219,6 +224,12 @@ void btv_hid_keyboard_init(btv_hid_keyboard *k);
  * Emits modifier changes, then new keys down, then keys up. */
 void btv_hid_keyboard_report(btv_hid_keyboard *k, const uint8_t *report,
                              size_t bytes, const btv_hid_sink *sink);
+/* Report-mode usages as a 256-bit set. NULL keys or a false modifiers_present
+ * leave that part of the previous state unchanged. */
+void btv_hid_keyboard_bitmap(btv_hid_keyboard *k, uint8_t report_id,
+                             uint8_t modifiers,
+                             int modifiers_present, const uint8_t *keys,
+                             const btv_hid_sink *sink);
 /* Key up for everything held, modifiers included (disconnect). */
 void btv_hid_keyboard_release_all(btv_hid_keyboard *k,
                                   const btv_hid_sink *sink);

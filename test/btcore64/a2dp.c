@@ -183,6 +183,7 @@ unsigned int btv_hid_riscos_poll(btv_hid_riscos *r, uint32_t *f)
 static unsigned int kb_attach, kb_detach, mouse_attach_n, pad_events, pad_detach_n;
 static unsigned int kbd_reports, mouse_events;
 static uint8_t last_kbd[8];
+static uint8_t last_key_bits[32];
 static btv_hid_extra_event last_pad;
 static int prefer_boot;
 extern btv_hid_riscos btp_hid_riscos;
@@ -192,6 +193,19 @@ void btv_hid_riscos_keyboard_detach(btv_hid_riscos *r, btv_hid_keyboard *k)
 void btv_hid_riscos_keyboard_report(btv_hid_riscos *r, btv_hid_keyboard *k,
                                     const uint8_t *rep, size_t n)
 { (void)r; (void)k; if (n >= 8) memcpy(last_kbd, rep, 8); kbd_reports++; }
+void btv_hid_riscos_keyboard_bitmap(btv_hid_riscos *r, btv_hid_keyboard *k,
+                                    uint8_t report_id, uint8_t mods, int have_mods, const uint8_t *keys)
+{
+    unsigned int code, n = 2;
+    (void)r; (void)k; (void)report_id;
+    memset(last_kbd, 0, sizeof last_kbd);
+    memset(last_key_bits, 0, sizeof last_key_bits);
+    if (keys) memcpy(last_key_bits, keys, sizeof last_key_bits);
+    if (have_mods) last_kbd[0] = mods;
+    if (keys) for (code = 4; code < 224 && n < 8; ++code)
+        if (keys[code >> 3] & (1u << (code & 7))) last_kbd[n++] = (uint8_t)code;
+    ++kbd_reports;
+}
 void btv_hid_riscos_mouse_attach(btv_hid_riscos *r) { (void)r; mouse_attach_n++; }
 void btv_hid_riscos_mouse_detach(btv_hid_riscos *r, btv_hid_mouse *m) { (void)r; (void)m; }
 void btv_hid_riscos_mouse_report(btv_hid_riscos *r, btv_hid_mouse *m, const uint8_t *p, size_t n)
@@ -977,6 +991,20 @@ static void hid_outgoing(void)
 	hid_report_from_device(mute, sizeof mute);
 	pump(5);
 	CHECK("released, then Mute: one mute press", btp_key_take_mutes(&core) == 1);
+	{
+		static const uint8_t bitmap_map[] = {
+			0x05,1,0x09,6,0xa1,1,0x85,3,0x05,7,0x19,4,0x29,11,
+			0x15,0,0x25,1,0x75,1,0x95,8,0x81,2,0xc0
+		};
+		static const uint8_t bitmap_report[] = { 0xa1, 3, 0xff };
+		btv_hid_map_init(&h->map);
+		btv_hid_map_feed(&h->map, bitmap_map, sizeof bitmap_map);
+		CHECK("classic bitmap keyboard map is usable", btv_hid_map_finish(&h->map));
+		hid_report_from_device(bitmap_report, sizeof bitmap_report);
+		pump(5);
+		CHECK("classic report carries all eight keys to the desktop path",
+		      last_key_bits[0] == 0xf0 && last_key_bits[1] == 0x0f);
+	}
 
 	printf("classic HID: a descriptor that does not arrive means boot protocol\n");
 	hid_reset(BTC_DEV_HID | BTC_DEV_KEYBOARD);
@@ -1104,7 +1132,7 @@ static void hid_incoming(void)
 	pump(5);
 	CHECK("a key is delivered", kbd_reports == 1 && last_kbd[2] == 0x06);
 	CHECK("the descriptor went with the bond",
-	      btc_key_find(&core, PEER)->gatt.valid == 2);
+	      btc_key_find(&core, PEER)->gatt.valid == BTC_HID_CACHE_CLASSIC);
 	CHECK("the first report is counted and decoded", h->reports == 1 && h->decoded == 1);
 	kept = *btc_key_find(&core, PEER);
 
@@ -1123,6 +1151,31 @@ static void hid_incoming(void)
 	hid_report_from_device(kbd_report, sizeof kbd_report);
 	pump(5);
 	CHECK("and the first key press is not lost", kbd_reports == 1 && last_kbd[2] == 0x06);
+
+	printf("classic HID: an older ordinary keyboard cache remains usable\n");
+	hid_reset(BTC_DEV_HID | BTC_DEV_KEYBOARD);
+	*btc_key_find(&core, PEER) = kept;
+	btc_key_find(&core, PEER)->gatt.valid = 2;
+	sdp_mute = 1;
+	wake_and_connect();
+	h = &core.profiles->hid[0];
+	for (i = 0; i < 60 && h->state != BTP_HID_READY; i++) pump(1);
+	CHECK("an older ordinary keyboard map is used without SDP",
+	      h->state == BTP_HID_READY && h->from_cache && sdp_requests == 0);
+
+	printf("classic HID: a suspicious older keyboard cache is refreshed\n");
+	hid_reset(BTC_DEV_HID | BTC_DEV_KEYBOARD);
+	*btc_key_find(&core, PEER) = kept;
+	btc_key_find(&core, PEER)->gatt.valid = 2;
+	btc_key_find(&core, PEER)->gatt.map.fields_used = 1;
+	btc_key_find(&core, PEER)->gatt.map.fields[0].kind = BTV_HIDF_MODIFIERS;
+	wake_and_connect();
+	h = &core.profiles->hid[0];
+	for (i = 0; i < 300 && h->state != BTP_HID_READY; i++) pump(1);
+	CHECK("the old cached map is rediscovered and replaced",
+	      h->state == BTP_HID_READY && !h->from_cache && sdp_requests >= 3 &&
+	      btc_key_find(&core, PEER)->gatt.valid == BTC_HID_CACHE_CLASSIC &&
+	      memcmp(btc_key_find(&core, PEER)->key, kept.key, sizeof kept.key) == 0);
 
 	printf("classic HID: a kept descriptor that fits nothing the device sends\n");
 	hid_reset(BTC_DEV_HID | BTC_DEV_KEYBOARD);

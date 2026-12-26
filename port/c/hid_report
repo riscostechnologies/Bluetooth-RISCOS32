@@ -113,7 +113,8 @@ static void add_field(btv_hid_map *m, uint8_t kind, uint16_t offset,
     f->aux = aux;
     f->pad = 0;
     f->offset = offset;
-    if (kind == BTV_HIDF_KEYS || kind == BTV_HIDF_MODIFIERS)
+    if (kind == BTV_HIDF_KEYS || kind == BTV_HIDF_MODIFIERS ||
+        kind == BTV_HIDF_KEY_BITS)
         m->has_keyboard = 1;
     else
         m->has_pointer = 1;
@@ -180,6 +181,13 @@ static void input_item(btv_hid_map *m, uint32_t flags)
                                 (uint8_t)(id - 0xe0)))
                     add_field(m, BTV_HIDF_MODIFIERS, offset, 1, 1, 0,
                               (uint8_t)(id - 0xe0));
+            }
+            else if (page == PAGE_KEYBOARD && id >= 4 && id < 0xe0 &&
+                     size == 1)
+            {
+                if (!extend_run(m, BTV_HIDF_KEY_BITS, offset, (uint8_t)id))
+                    add_field(m, BTV_HIDF_KEY_BITS, offset, 1, 1, 0,
+                              (uint8_t)id);
             }
             else if (size <= 32 && page == PAGE_DESKTOP && id == USAGE_X)
                 add_field(m, BTV_HIDF_X, offset, (uint8_t)size, 1, relative, 0);
@@ -329,6 +337,15 @@ int btv_hid_map_finish(btv_hid_map *m)
     return (m->has_pointer || m->has_keyboard) && !m->error;
 }
 
+int btv_hid_map_legacy_needs_refresh(const btv_hid_map *m)
+{
+    unsigned int i;
+    if (!m->has_keyboard) return 0;
+    for (i = 0; i < m->fields_used && i < BTV_HIDMAP_FIELDS; ++i)
+        if (m->fields[i].kind == BTV_HIDF_KEYS) return 0;
+    return 1;
+}
+
 int btv_hid_map_wants(const btv_hid_map *m, uint8_t id)
 {
     unsigned int i;
@@ -366,6 +383,7 @@ int btv_hid_map_decode(const btv_hid_map *m, uint8_t id, const uint8_t *report,
     unsigned int i, k;
     unsigned int nkeys = 0;
     memset(e, 0, sizeof(*e));
+    e->report_id = id;
     for (i = 0; i < m->fields_used; ++i)
     {
         const btv_hid_field *f = &m->fields[i];
@@ -385,6 +403,7 @@ int btv_hid_map_decode(const btv_hid_map *m, uint8_t id, const uint8_t *report,
         case BTV_HIDF_PAN: e->pointer = 1; e->pan = signed_bits(report, bytes, f); break;
         case BTV_HIDF_MODIFIERS:
             e->keyboard = 1;
+            e->has_modifiers = 1;
             for (k = 0; k < f->count; ++k)
                 if (get_bits(report, bytes, f->offset + k, 1) &&
                     f->aux + k < 8u)
@@ -392,12 +411,31 @@ int btv_hid_map_decode(const btv_hid_map *m, uint8_t id, const uint8_t *report,
             break;
         case BTV_HIDF_KEYS:
             e->keyboard = 1;
+            e->has_keys = 1;
             for (k = 0; k < f->count; ++k)
             {
                 uint32_t code = get_bits(report, bytes, f->offset + k * f->size,
                                          f->size);
-                if (code != 0 && code < 0x100u && nkeys < 6u)
-                    e->keys[nkeys++] = (uint8_t)code;
+                if (code >= 1u && code <= 3u) e->key_error = 1;
+                if (code >= 4u && code < 0xe0u)
+                {
+                    e->key_bits[code >> 3] |= (uint8_t)(1u << (code & 7u));
+                    if (nkeys < 6u) e->keys[nkeys++] = (uint8_t)code;
+                }
+            }
+            break;
+        case BTV_HIDF_KEY_BITS:
+            e->keyboard = 1;
+            e->has_keys = 1;
+            for (k = 0; k < f->count; ++k)
+            {
+                unsigned int code = (unsigned int)f->aux + k;
+                if (code >= 4u && code < 0xe0u &&
+                    get_bits(report, bytes, f->offset + k, 1))
+                {
+                    e->key_bits[code >> 3] |= (uint8_t)(1u << (code & 7u));
+                    if (nkeys < 6u) e->keys[nkeys++] = (uint8_t)code;
+                }
             }
             break;
         default:

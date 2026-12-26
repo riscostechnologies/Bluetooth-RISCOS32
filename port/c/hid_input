@@ -118,8 +118,7 @@ void btv_hid_keyboard_init(btv_hid_keyboard *k)
 
 void btv_hid_keyboard_forget(btv_hid_keyboard *k)
 {
-    k->last[0] = 0;
-    memset(k->down, 0, sizeof(k->down));
+    memset(k, 0, sizeof(*k));
 }
 
 void btv_hid_keyboard_report(btv_hid_keyboard *k, const uint8_t *report,
@@ -162,6 +161,55 @@ void btv_hid_keyboard_report(btv_hid_keyboard *k, const uint8_t *report,
 
     memcpy(k->down, now, sizeof(now));
     memcpy(k->last, report, sizeof(k->last));
+}
+
+void btv_hid_keyboard_bitmap(btv_hid_keyboard *k, uint8_t report_id,
+                             uint8_t modifiers,
+                             int modifiers_present, const uint8_t *keys,
+                             const btv_hid_sink *sink)
+{
+    uint8_t now[16], combined[32], combined_modifiers = 0;
+    unsigned int usage, key, bit, changed, slot, i;
+    for (slot = 0; slot < 8u; ++slot)
+        if (k->reports[slot].used && k->reports[slot].id == report_id) break;
+    if (slot == 8u)
+    {
+        for (slot = 0; slot < 8u && k->reports[slot].used; ++slot) {}
+        if (slot == 8u) return;
+        k->reports[slot].used = 1;
+        k->reports[slot].id = report_id;
+    }
+    if (modifiers_present) k->reports[slot].modifiers = modifiers;
+    if (keys != NULL) memcpy(k->reports[slot].keys, keys, 32);
+    memset(combined, 0, sizeof(combined));
+    for (slot = 0; slot < 8u; ++slot)
+        if (k->reports[slot].used)
+        {
+            combined_modifiers |= k->reports[slot].modifiers;
+            for (i = 0; i < sizeof(combined); ++i)
+                combined[i] |= k->reports[slot].keys[i];
+        }
+    changed = (unsigned int)(combined_modifiers ^ k->last[0]);
+    for (usage = 0; usage < 8u; ++usage)
+        if (changed & (1u << usage))
+            emit_key(sink, (combined_modifiers >> usage) & 1u,
+                     usage_to_key[MODIFIER_USAGE + usage]);
+    k->last[0] = combined_modifiers;
+    memset(now, 0, sizeof(now));
+    for (usage = 4; usage < MODIFIER_USAGE; ++usage)
+    {
+        if (!(combined[usage >> 3] & (1u << (usage & 7u)))) continue;
+        key = usage_to_key[usage];
+        if (key >= 128u) continue;
+        bit = 1u << (key & 7u);
+        if (((now[key >> 3] | k->down[key >> 3]) & bit) == 0)
+            emit_key(sink, 1, key);
+        now[key >> 3] |= (uint8_t)bit;
+    }
+    for (key = 0; key < 128u; ++key)
+        if ((k->down[key >> 3] & ~now[key >> 3]) & (1u << (key & 7u)))
+            emit_key(sink, 0, key);
+    memcpy(k->down, now, sizeof(now));
 }
 
 void btv_hid_keyboard_release_all(btv_hid_keyboard *k,

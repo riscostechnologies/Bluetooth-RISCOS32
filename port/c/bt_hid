@@ -111,15 +111,14 @@ static void use_map(btp_hid *h)
 
 /* The descriptor goes with the bond, so that the next connection (above
  * all one the device makes when a key is pressed) needs no query: report
- * protocol is chosen as soon as the channels are open.  valid = 2 marks a
- * classic device's (a Low Energy device's is 1). */
+ * protocol is chosen as soon as the channels are open. */
 static void keep_descriptor(btc_core *core, const btp_hid *h)
 {
     btc_key *key = btc_key_find(core, core->links[h->link].address);
     if (key == 0 || key->le) return;
     key->gatt.map = h->map;
     key->gatt.extras = h->extras;
-    key->gatt.valid = 2;
+    key->gatt.valid = BTC_HID_CACHE_CLASSIC;
     ++core->keys_generation;
     btc_note("HID: descriptor kept with the bond, link", h->link);
 }
@@ -127,7 +126,10 @@ static void keep_descriptor(btc_core *core, const btp_hid *h)
 static int kept_descriptor(btc_core *core, btp_hid *h)
 {
     btc_key *key = btc_key_find(core, core->links[h->link].address);
-    if (key == 0 || key->le || key->gatt.valid != 2 ||
+    if (key == 0 || key->le ||
+        (key->gatt.valid != BTC_HID_CACHE_CLASSIC &&
+         !(key->gatt.valid == 2 &&
+           !btv_hid_map_legacy_needs_refresh(&key->gatt.map))) ||
         btv_hid_riscos_prefer_boot())
         return 0;
     h->map = key->gatt.map;
@@ -368,8 +370,8 @@ void btp_hid_channel_open(btc_core *core, int channel)
 static void deliver_keyboard(btc_core *core, btp_hid *h,
                              const btv_hid_event *e)
 {
-    uint8_t boot[8];
     btc_link *link = &core->links[h->link];
+    if (e->key_error) return;
     if (!h->keyboard)
     {
         if (!btv_hid_riscos_keyboard_attach(&btp_hid_riscos))
@@ -382,10 +384,9 @@ static void deliver_keyboard(btc_core *core, btp_hid *h,
         link->flags |= BTC_DEV_HID | BTC_DEV_KEYBOARD;
         btc_note("HID: keyboard announced to the desktop, link", h->link);
     }
-    boot[0] = e->modifiers;
-    boot[1] = 0;
-    memcpy(boot + 2, e->keys, 6);
-    btv_hid_riscos_keyboard_report(&btp_hid_riscos, &h->kb, boot, 8);
+    btv_hid_riscos_keyboard_bitmap(&btp_hid_riscos, &h->kb, e->report_id, e->modifiers,
+                                   e->has_modifiers,
+                                   e->has_keys ? e->key_bits : NULL);
 }
 
 static void deliver_pointer(btc_core *core, btp_hid *h, const btv_hid_event *e)

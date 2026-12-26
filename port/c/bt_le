@@ -943,8 +943,12 @@ void btp_le_secured(btc_core *core, uint8_t link)
         uint8_t *count = stale_count(core->links[link].address, 0);
         btc_key *key = key_for(core, core->links[link].address);
         if (count != 0) *count = 0;
-        btc_note("link encrypted with the stored key", key != 0 && key->gatt.valid);
-        if (key != 0 && key->gatt.valid)
+        int usable_cache = key != 0 &&
+            (key->gatt.valid == BTC_HID_CACHE_LE ||
+             (key->gatt.valid == 1 &&
+              !btv_hid_map_legacy_needs_refresh(&key->gatt.map)));
+        btc_note("link encrypted with the stored key", usable_cache);
+        if (usable_cache)
             use_cache(core, l, key);
         else
             begin_gatt(core, l);
@@ -1316,7 +1320,7 @@ static void save_cache(btc_core *core, btp_le *l)
     key->gatt.keyboard_out = l->keyboard_out;
     key->gatt.map = l->map;
     key->gatt.extras = l->extras;
-    key->gatt.valid = 1;
+    key->gatt.valid = BTC_HID_CACHE_LE;
     ++core->keys_generation;
     btc_note("GATT handles kept with the bond, inputs", n);
 }
@@ -1478,19 +1482,17 @@ static void report_notification(btc_core *core, btp_le *l, uint16_t handle,
         if (btv_hid_map_wants(&l->map, c->report_id) &&
             btv_hid_map_decode(&l->map, c->report_id, report, bytes, &e))
         {
-            if (e.keyboard)
+            if (e.keyboard && !e.key_error)
             {
-                uint8_t boot[8];
                 if (!l->keyboard)
                 {
                     if (!btv_hid_riscos_keyboard_attach(&btp_hid_riscos)) return;
                     l->keyboard = 1;
                     link->flags |= BTC_DEV_HID | BTC_DEV_KEYBOARD;
                 }
-                boot[0] = e.modifiers;
-                boot[1] = 0;
-                memcpy(boot + 2, e.keys, 6);
-                btv_hid_riscos_keyboard_report(&btp_hid_riscos, &l->kb, boot, 8);
+                btv_hid_riscos_keyboard_bitmap(&btp_hid_riscos, &l->kb,
+                                               e.report_id, e.modifiers, e.has_modifiers,
+                                               e.has_keys ? e.key_bits : NULL);
             }
             if (e.pointer)
             {

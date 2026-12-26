@@ -107,6 +107,9 @@ static void keyboard(void)
 	CHECK("the report decodes", btv_hid_map_decode(&m, 1, report, 8, &e));
 	CHECK("left shift", e.modifiers == 0x02);
 	CHECK("and keys a and b", e.keys[0] == 0x04 && e.keys[1] == 0x05 && e.keys[2] == 0);
+	report[3] = 1;
+	CHECK("an array rollover error is marked even after a normal key",
+	      btv_hid_map_decode(&m, 1, report, sizeof report, &e) && e.key_error);
 }
 
 static void into_the_sink(void)
@@ -354,6 +357,67 @@ static void realistic(void)
 	}
 }
 
+static void bitmap_keyboard(void)
+{
+	static const uint8_t map[] = {
+		0x05,0x01, 0x09,0x06, 0xa1,0x01,
+		0x85,0x01, 0x05,0x07, 0x19,0xe0, 0x29,0xe7,
+		0x15,0x00, 0x25,0x01, 0x75,0x01, 0x95,0x08, 0x81,0x02,
+		0x85,0x02, 0x19,0x04, 0x29,0x83, 0x95,0x80, 0x81,0x02,
+		0x85,0x03, 0x09,0x14, 0x95,0x01, 0x81,0x02,
+		0x95,0x07, 0x81,0x01, 0xc0
+	};
+	btv_hid_map m;
+	btv_hid_event e;
+	btv_hid_keyboard kb;
+	struct log l;
+	btv_hid_sink sink;
+	uint8_t mods[] = { 2 }, down[16] = { 0xff }, up[16] = { 0 }, other[] = { 1 };
+	memset(&l, 0, sizeof l);
+	memset(&sink, 0, sizeof sink);
+	sink.context = &l; sink.key = on_key;
+	btv_hid_keyboard_init(&kb);
+	parse(&m, map, sizeof map, 3);
+	CHECK("bitmap keyboard is usable", btv_hid_map_finish(&m) && m.has_keyboard &&
+	      btv_hid_map_wants(&m, 1) && btv_hid_map_wants(&m, 2));
+	CHECK("modifier-only report is identified", btv_hid_map_decode(&m, 1, mods, sizeof mods, &e) &&
+	      e.has_modifiers && !e.has_keys && e.modifiers == 2);
+	btv_hid_keyboard_bitmap(&kb, e.report_id, e.modifiers, e.has_modifiers, NULL, &sink);
+	CHECK("modifier goes down", l.count == 1 && l.keys[0] == BTV_KEY_ShiftLeft);
+	l.count = 0;
+	CHECK("eight key bits decode without a six-key limit",
+	      btv_hid_map_decode(&m, 2, down, sizeof down, &e) && e.has_keys &&
+	      !e.has_modifiers && e.key_bits[0] == 0xf0 && e.key_bits[1] == 0x0f);
+	btv_hid_keyboard_bitmap(&kb, e.report_id, e.modifiers, e.has_modifiers, e.key_bits, &sink);
+	CHECK("all eight keys go down and modifier stays down", l.count == 8 && kb.last[0] == 2);
+	btv_hid_keyboard_bitmap(&kb, e.report_id, e.modifiers, e.has_modifiers, e.key_bits, &sink);
+	CHECK("repeated bitmap produces no extra transitions", l.count == 8);
+	l.count = 0;
+	CHECK("another report ID has its own key bitmap",
+	      btv_hid_map_decode(&m, 3, other, sizeof other, &e) && e.has_keys);
+	btv_hid_keyboard_bitmap(&kb, e.report_id, e.modifiers, e.has_modifiers, e.key_bits, &sink);
+	CHECK("key from another report is pressed without releasing the first eight",
+	      l.count == 1 && l.keys[0] == BTV_KEY_LetterQ);
+	l.count = 0;
+	CHECK("release bitmap decodes", btv_hid_map_decode(&m, 2, up, sizeof up, &e));
+	btv_hid_keyboard_bitmap(&kb, e.report_id, e.modifiers, e.has_modifiers, e.key_bits, &sink);
+	CHECK("all eight keys are released, leaving the other key and modifier down",
+	      l.count == 8 && kb.last[0] == 2 &&
+	      (kb.down[BTV_KEY_LetterQ >> 3] & (1u << (BTV_KEY_LetterQ & 7))) != 0);
+	l.count = 0;
+	other[0] = 0;
+	btv_hid_map_decode(&m, 3, other, sizeof other, &e);
+	btv_hid_keyboard_bitmap(&kb, e.report_id, e.modifiers, e.has_modifiers, e.key_bits, &sink);
+	CHECK("the second report can release its key independently",
+	      l.count == 1 && l.keys[0] == -(int)BTV_KEY_LetterQ - 1);
+	l.count = 0;
+	mods[0] = 0;
+	btv_hid_map_decode(&m, 1, mods, sizeof mods, &e);
+	btv_hid_keyboard_bitmap(&kb, e.report_id, e.modifiers, e.has_modifiers, NULL, &sink);
+	CHECK("separate modifier report releases shift", l.count == 1 &&
+	      l.keys[0] == -(int)BTV_KEY_ShiftLeft - 1);
+}
+
 int main(void)
 {
 	descriptor();
@@ -361,5 +425,6 @@ int main(void)
 	keyboard();
 	into_the_sink();
 	odd_descriptors();
+	bitmap_keyboard();
 	return check_summary("hidmap");
 }

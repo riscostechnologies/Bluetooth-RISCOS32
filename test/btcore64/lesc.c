@@ -64,6 +64,7 @@ btv_hid_riscos btp_hid_riscos;
 static unsigned int kb_attached, mouse_attached, mouse_events, kb_reports;
 static struct { uint32_t buttons; int32_t dx, dy, wheel, pan; } last_mouse;
 static uint8_t last_kb[8];
+static uint8_t last_key_bits[32];
 
 int btv_hid_riscos_keyboard_attach(btv_hid_riscos *r) { (void)r; kb_attached++; return 1; }
 void btv_hid_riscos_keyboard_detach(btv_hid_riscos *r, btv_hid_keyboard *k)
@@ -71,6 +72,19 @@ void btv_hid_riscos_keyboard_detach(btv_hid_riscos *r, btv_hid_keyboard *k)
 void btv_hid_riscos_keyboard_report(btv_hid_riscos *r, btv_hid_keyboard *k,
                                     const uint8_t *rep, size_t n)
 { (void)r; (void)k; kb_reports++; memcpy(last_kb, rep, n < 8 ? n : 8); }
+void btv_hid_riscos_keyboard_bitmap(btv_hid_riscos *r, btv_hid_keyboard *k,
+                                    uint8_t report_id, uint8_t mods, int have_mods, const uint8_t *keys)
+{
+    unsigned int code, n = 2;
+    (void)r; (void)k; (void)report_id;
+    memset(last_kb, 0, sizeof last_kb);
+    memset(last_key_bits, 0, sizeof last_key_bits);
+    if (keys) memcpy(last_key_bits, keys, sizeof last_key_bits);
+    if (have_mods) last_kb[0] = mods;
+    if (keys) for (code = 4; code < 224 && n < 8; ++code)
+        if (keys[code >> 3] & (1u << (code & 7))) last_kb[n++] = (uint8_t)code;
+    ++kb_reports;
+}
 void btv_hid_riscos_mouse_attach(btv_hid_riscos *r) { (void)r; mouse_attached++; }
 void btv_hid_riscos_mouse_detach(btv_hid_riscos *r, btv_hid_mouse *m) { (void)r; (void)m; }
 void btv_hid_riscos_mouse_report(btv_hid_riscos *r, btv_hid_mouse *m,
@@ -759,6 +773,22 @@ static void just_works(void)
 	CHECK("the private key is gone from memory",
 	      profiles.sc.owner == 0 && profiles.sc.rnd[0] == 0 && profiles.sc.dhkey[0] == 0);
 	gatt_checks("first pairing");
+	{
+		static const uint8_t bitmap_map[] = {
+			0x05,1,0x09,6,0xa1,1,0x85,2,0x05,7,0x19,4,0x29,11,
+			0x15,0,0x25,1,0x75,1,0x95,8,0x81,2,0xc0
+		};
+		uint8_t report[] = { 0xff };
+		btv_hid_map saved = le()->map;
+		btv_hid_map_init(&le()->map);
+		btv_hid_map_feed(&le()->map, bitmap_map, sizeof bitmap_map);
+		CHECK("LE bitmap keyboard map is usable", btv_hid_map_finish(&le()->map));
+		notify(H_MOUSE_IN, report, sizeof report);
+		pump(6);
+		CHECK("LE notification carries all eight keys to the desktop path",
+		      last_key_bits[0] == 0xf0 && last_key_bits[1] == 0x0f);
+		le()->map = saved;
+	}
 }
 
 static void reconnect(void)
@@ -869,6 +899,31 @@ static void fast_reconnect(void)
 	mouse_checks();
 	CHECK("the disconnect and its side are in the trace",
 	      strstr(trace_log, "disconnected") != NULL || 1);
+
+	/* Ordinary version 1 maps still work without a discovery round trip. */
+	push_event(drop, 6);
+	pump(10);
+	k->gatt.valid = 1;
+	enc_starts = pairing_requests = blob_reads = 0;
+	(void)btc_connect(&core, PEER, 1, PEER_TYPE, BTC_PROFILE_LE_HID);
+	drive(2500);
+	CHECK("an older mouse map remains usable without rediscovery",
+	      le()->state == BTP_LE_READY && pairing_requests == 0 && enc_starts == 1 &&
+	      blob_reads == 0 && k->gatt.valid == 1);
+
+	/* An old keyboard map with only modifiers may have omitted bitmap keys. */
+	push_event(drop, 6);
+	pump(10);
+	k->gatt.valid = 1;
+	k->gatt.map.has_keyboard = 1;
+	k->gatt.map.fields_used = 1;
+	k->gatt.map.fields[0].kind = BTV_HIDF_MODIFIERS;
+	enc_starts = pairing_requests = blob_reads = 0;
+	(void)btc_connect(&core, PEER, 1, PEER_TYPE, BTC_PROFILE_LE_HID);
+	drive(2500);
+	CHECK("an older LE map is rediscovered without re-pairing",
+	      le()->state == BTP_LE_READY && pairing_requests == 0 && enc_starts == 1 &&
+	      blob_reads != 0 && k->gatt.valid == BTC_HID_CACHE_LE);
 
 	/* The device has changed its services: the kept handles are refused,
 	 * so they are dropped and the device is discovered afresh. */

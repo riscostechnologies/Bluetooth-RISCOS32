@@ -36,7 +36,8 @@ enum btv_hid_field_kind
     BTV_HIDF_WHEEL,
     BTV_HIDF_PAN,       /* consumer AC Pan */
     BTV_HIDF_MODIFIERS, /* keyboard page 0xE0-0xE7, bit n is modifier n */
-    BTV_HIDF_KEYS       /* keyboard page array, `count` codes of `size` bits */
+    BTV_HIDF_KEYS,      /* keyboard page array, `count` codes of `size` bits */
+    BTV_HIDF_KEY_BITS   /* keyboard page variables, bit n is usage aux+n */
 };
 
 typedef struct btv_hid_field
@@ -90,6 +91,8 @@ typedef struct btv_hid_event
     uint8_t pointer, keyboard;   /* which of the two this report carried */
     uint8_t modifiers;           /* boot keyboard layout */
     uint8_t keys[6];             /* first six non-zero key codes */
+    uint8_t key_bits[32];        /* all keyboard usages, indexed by usage */
+    uint8_t report_id, has_modifiers, has_keys, key_error;
     uint32_t buttons;            /* bit n: button n+1 down */
     int32_t dx, dy, wheel, pan;
 } btv_hid_event;
@@ -100,6 +103,9 @@ void btv_hid_map_init(btv_hid_map *m);
 void btv_hid_map_feed(btv_hid_map *m, const uint8_t *data, size_t bytes);
 /* The map is complete: 1 if it holds a pointer or a keyboard we can use. */
 int btv_hid_map_finish(btv_hid_map *m);
+/* Old cached keyboard maps with modifiers but no key array may have lost a
+ * bitmap field in the old parser and should be read again. */
+int btv_hid_map_legacy_needs_refresh(const btv_hid_map *m);
 /* 1 when input report `id` (0 for none) carries pointer or keyboard fields. */
 int btv_hid_map_wants(const btv_hid_map *m, uint8_t id);
 /* Decode `bytes` octets of input report `id` (payload without the ID).

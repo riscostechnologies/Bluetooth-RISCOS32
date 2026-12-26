@@ -199,6 +199,16 @@ void btv_hid_riscos_keyboard_report(btv_hid_riscos *r, btv_hid_keyboard *k,
     btv_hid_keyboard_report(k, report, bytes, &sink);
 }
 
+void btv_hid_riscos_keyboard_bitmap(btv_hid_riscos *r, btv_hid_keyboard *k,
+                                    uint8_t report_id, uint8_t modifiers,
+                                    int modifiers_present,
+                                    const uint8_t *keys)
+{
+    btv_hid_sink sink;
+    keyboard_sink(r, &sink);
+    btv_hid_keyboard_bitmap(k, report_id, modifiers, modifiers_present, keys, &sink);
+}
+
 unsigned int btv_hid_riscos_poll(btv_hid_riscos *r, uint32_t *led_flags)
 {
     unsigned int events = 0;

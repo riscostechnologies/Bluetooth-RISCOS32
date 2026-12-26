@@ -1,12 +1,14 @@
 # Bluetooth for RISC OS (32-bit)
 
 A Bluetooth host stack for 32-bit RISC OS 5 that works through a USB
-Bluetooth adapter or supported built-in radios. Version 1.09 (development).
+Bluetooth adapter or supported built-in radios. Version 1.10 (development).
 
 - **Audio:** plays the computer's sound through Bluetooth speakers and
   headphones (A2DP, SBC).
 - **Input:** works with Bluetooth mice and keyboards, both classic (HID)
   and Low Energy (HID over GATT, with LE Secure Connections pairing).
+- **Keyboard reports:** supports keyboard bitmap reports, including more
+  than six simultaneous keys, over classic Bluetooth and Low Energy.
 - **Reconnection:** paired devices come back by themselves at start-up and
   when they wake. Disconnecting a device cancels its pending connection and
   retry attempts; its per-device automatic reconnect setting is also honoured
@@ -50,6 +52,11 @@ The USB firmware loader includes experimental matches for Realtek RTL8761A,
 RTL8723B, RTL8723D, RTL8821A, RTL8821C and RTL8822B, as well as RTL8761BU.
 Their supplied patch files and ROM-section selection pass host tests; these
 additional controllers have not yet been verified on RISC OS hardware.
+
+Older cached keyboard layouts that contain modifiers but no recognised keys
+are read again without removing the bond. Existing ordinary keyboard and mouse
+caches remain usable. A keyboard offering both an array and a bitmap may need
+to be re-paired before an older cached layout includes the bitmap.
 
 If an adapter is detected but does not start, double-click `BTReport` inside
 the installed `!Bluetooth` and send the resulting report. When the

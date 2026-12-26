@@ -64,6 +64,10 @@ void btv_hid_riscos_keyboard_detach(btv_hid_riscos *r, btv_hid_keyboard *k);
 /* Feeds one boot keyboard report to KeyV. */
 void btv_hid_riscos_keyboard_report(btv_hid_riscos *r, btv_hid_keyboard *k,
                                     const uint8_t *report, size_t bytes);
+void btv_hid_riscos_keyboard_bitmap(btv_hid_riscos *r, btv_hid_keyboard *k,
+                                    uint8_t report_id, uint8_t modifiers,
+                                    int modifiers_present,
+                                    const uint8_t *keys);
 /* Returns BTV_HID_RISCOS_* for KeyV calls seen since the last poll, and
  * the current RISC OS LED flags. */
 unsigned int btv_hid_riscos_poll(btv_hid_riscos *r, uint32_t *led_flags);
