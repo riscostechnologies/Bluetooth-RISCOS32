@@ -449,3 +449,6 @@ gcc $CF -std=c99 "$O/native-lifetime.c" $(src usb_service usb_transport) -o "$O/
 python3 "$T/usb_control.py" "$B" "$O/usb-control.c"
 gcc $CF -std=c99 "$O/usb-control.c" -o "$O/usb-control"
 "$O/usb-control"
+python3 "$T/usb_control_bridge.py" "$B" "$O/usb-control.c" "$O/usb-control-bridge.c"
+gcc $CF -std=c99 "$O/usb-control-bridge.c" -o "$O/usb-control-bridge"
+"$O/usb-control-bridge"

@@ -171,9 +171,10 @@ Pi 4, Titanium or emulator.
 ### Experimental USBDriver control reads
 
 The `port/usbdriver-colin` files are an experimental extension to the source
-matching the bundled USBDriver 1.35. They are not built into the installer and
-are not used by the Bluetooth module. The installed provider and all current
-chipset support remain unchanged.
+matching the bundled USBDriver 1.35. They are not built into the installer.
+The Bluetooth module has an internal capability-gated vendor control interface,
+but normal startup does not call it and the bundled provider lacks the required
+capability. Existing chipset support remains unchanged.
 
 A future client must first check capability bits 0, 1 and 2. Bit 2 indicates
 that the provider owns the DMA buffer for asynchronous control input and
@@ -185,8 +186,9 @@ is copied to the client only on successful completion; a detached controller
 can finish cancelling against driver-owned storage without writing into the
 client's memory.
 
-The host suite exercises the control functions with a fake USB provider,
-including short reads and delayed cancellation. The candidate has compiled
+The host suite exercises the control functions and the native transport
+against a fake USB provider, including older capability sets, short reads,
+partial writes, release failures and delayed cancellation. The candidate has compiled
 using Norcroft and support objects from the matching original build, but it
 has not been validated on RISC OS hardware. MediaTek firmware planning remains
 experimental and is not connected to this interface. Do not substitute the

@@ -28,7 +28,10 @@ enum btv_host_bridge_transfer
     BTV_HOST_BRIDGE_SCO_IN = 4,
     BTV_HOST_BRIDGE_SCO_OUT = 5,
     /* Internal firmware bulk OUT; native transport does not retry on error. */
-    BTV_HOST_BRIDGE_FIRMWARE_OUT = 6
+    BTV_HOST_BRIDGE_FIRMWARE_OUT = 6,
+    /* Native-only vendor control transfers, submitted via usb_control. */
+    BTV_HOST_BRIDGE_CONTROL_IN = 7,
+    BTV_HOST_BRIDGE_CONTROL_OUT = 8
 };
 
 typedef struct btv_host_bridge_packet
@@ -61,6 +64,11 @@ int btv_host_bridge_voice(uint8_t alternate, uint32_t *windows_error);
 int btv_host_bridge_submit(unsigned int kind, const uint8_t *data,
                            uint32_t bytes, uint32_t packets,
                            uint32_t *ticket, uint32_t *windows_error);
+/* Vendor request words use the DeviceFS USB setup layout. Control reads
+ * require a provider that guarantees actual lengths and owned DMA buffers. */
+int btv_host_bridge_usb_control(uint32_t request_word, uint32_t length_word,
+                                const uint8_t *data, uint32_t bytes,
+                                uint32_t *ticket);
 int btv_host_bridge_poll(uint32_t ticket,
                          btv_host_bridge_completion *completion);
 int btv_host_bridge_cancel(uint32_t ticket, uint32_t *windows_error);

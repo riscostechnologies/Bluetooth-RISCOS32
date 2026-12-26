@@ -43,7 +43,7 @@ typedef struct { uint8_t bmRequestType; uint16_t wLength; } usb_device_request_t
 struct xfer;
 typedef struct xfer *usbd_xfer_handle;
 typedef void (*usb_callback)(usbd_xfer_handle, usbd_private_handle, usbd_status);
-struct xfer { void *buffer, *priv; uint32_t actlen; usb_callback callback; unsigned flags; };
+struct xfer { void *buffer, *owned, *priv; uint32_t actlen; usb_callback callback; unsigned flags; };
 struct fake_device { void *default_pipe; };
 struct ugen_softc;
 struct async_control_slot { struct ugen_softc *device; usbd_xfer_handle xfer; usb_device_request_t request; void *data; u_int32_t actual_length; volatile uint8_t status; bool allocated, scheduled; };
@@ -57,8 +57,8 @@ static usbd_status transfer_result = USBD_IN_PROGRESS;
 static _kernel_oserror *callx_add_callback(void *fn, void *p) { (void)fn; scheduled=p; return NULL; }
 static void callx_remove_callback(void *fn, void *p) { (void)fn; assert(scheduled==p); scheduled=NULL; }
 static usbd_xfer_handle usbd_alloc_xfer(void *dev) { (void)dev; return calloc(1,sizeof(struct xfer)); }
-static void *usbd_alloc_buffer(usbd_xfer_handle x, unsigned n) { x->buffer=calloc(1,n); return x->buffer; }
-static void usbd_free_xfer(usbd_xfer_handle x) { ++frees; free(x->buffer); free(x); }
+static void *usbd_alloc_buffer(usbd_xfer_handle x, unsigned n) { x->owned=calloc(1,n); x->buffer=x->owned; return x->buffer; }
+static void usbd_free_xfer(usbd_xfer_handle x) { ++frees; free(x->owned); free(x); }
 static void usbd_setup_default_xfer(usbd_xfer_handle x, void *dev, void *priv, unsigned timeout, void *request, void *buf, unsigned len, unsigned flags, usb_callback cb) { (void)dev;(void)timeout;(void)request;(void)len; x->priv=priv; x->buffer=buf; x->flags=flags; x->callback=cb; }
 static usbd_status usbd_transfer(usbd_xfer_handle x) { (void)x; return transfer_result; }
 static void usbd_abort_pipe(void *pipe) { (void)pipe; ++aborts; }

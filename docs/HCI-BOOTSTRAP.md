@@ -80,8 +80,9 @@ option and enable the Bluetooth function, validating the replies. The owner
 retains the image and must drain its USB requests before discarding related
 buffers.
 
-The planner is deliberately not connected to the native USB backend and does
-not yet provide MediaTek controller support. The bundled USBDriver does not
+The native backend now has an internal, capability-gated vendor control
+interface, but the planner is not yet connected to the startup sequence and
+does not provide MediaTek controller support. The bundled USBDriver does not
 report control-IN lengths; see `NATIVE-USB-BACKEND.md`. Firmware images are
 not distributed with this planner. Synthetic host checks run normally. To add
 checks using locally obtained, unmodified linux-firmware images, set

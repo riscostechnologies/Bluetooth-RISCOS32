@@ -204,6 +204,8 @@ int btv_host_bridge_submit(unsigned int kind, const uint8_t *data,
 {
     uint32_t values[6];
     int result;
+    if (kind == BTV_HOST_BRIDGE_CONTROL_IN || kind == BTV_HOST_BRIDGE_CONTROL_OUT)
+        return BTV_HOST_BRIDGE_UNSUPPORTED; /* use the capability-gated API */
     if (kind == BTV_HOST_BRIDGE_FIRMWARE_OUT && selected_backend != BRIDGE_NATIVE)
     {
         /* The existing host ABI only exposes bulk OUT, not the native
@@ -237,6 +239,16 @@ int btv_host_bridge_submit(unsigned int kind, const uint8_t *data,
     if (ticket != 0)
         *ticket = result == BTV_HOST_BRIDGE_OK ? values[2] : 0;
     return result;
+}
+
+int btv_host_bridge_usb_control(uint32_t request_word, uint32_t length_word,
+                                const uint8_t *data, uint32_t bytes,
+                                uint32_t *ticket)
+{
+    if (ticket != NULL) *ticket = 0;
+    if (selected_backend != BRIDGE_NATIVE) return BTV_HOST_BRIDGE_UNSUPPORTED;
+    return btv_native_usb_control(&native_backend, request_word, length_word,
+                                  data, bytes, ticket);
 }
 
 int btv_host_bridge_poll(uint32_t ticket,

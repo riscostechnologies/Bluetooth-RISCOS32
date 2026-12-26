@@ -36,8 +36,10 @@
 #define CLOSE_STREAMS 3u
 #define DEVICEFS_CAPABILITIES 0x80000009u
 #define DEVICEFS_RELEASE_REQUEST 0x8000000au
+#define DEVICEFS_REQUEST_LENGTH 0x8000000bu
 #define DEVICEFS_CAP_ASYNC_CONTROL 1u
 #define DEVICEFS_CAP_RELEASE 2u
+#define DEVICEFS_CAP_REQUEST_LENGTH 4u
 #define USB_REQUEST_POLL 1u
 #define OS_GBPB_WRITE_CURRENT 2u
 #define OS_GBPB_READ_CURRENT 4u
@@ -281,7 +283,7 @@ static void wake_tx(const char *device, uint32_t driver_stream)
                    : : "cc", "memory", "lr");
 }
 
-static int supports_async_control(const char *device)
+static uint32_t control_capabilities(const char *device)
 {
     register uint32_t r0 __asm("r0") = DEVICEFS_CAPABILITIES;
     register uint32_t r1 __asm("r1") = (uint32_t)device;
@@ -294,9 +296,20 @@ static int supports_async_control(const char *device)
         : "+r" (r0), "+r" (r1), "+r" (r3), "=r" (success)
         :
         : "cc", "memory", "lr");
-    return success != 0 &&
-           (r3 & (DEVICEFS_CAP_ASYNC_CONTROL | DEVICEFS_CAP_RELEASE)) ==
-           (DEVICEFS_CAP_ASYNC_CONTROL | DEVICEFS_CAP_RELEASE);
+    return success != 0 ? r3 : 0;
+}
+
+static int supports_async_control(const char *device)
+{
+    uint32_t needed = DEVICEFS_CAP_ASYNC_CONTROL | DEVICEFS_CAP_RELEASE;
+    return (control_capabilities(device) & needed) == needed;
+}
+
+static int supports_control_length(const char *device)
+{
+    uint32_t needed = DEVICEFS_CAP_ASYNC_CONTROL | DEVICEFS_CAP_RELEASE |
+                      DEVICEFS_CAP_REQUEST_LENGTH;
+    return (control_capabilities(device) & needed) == needed;
 }
 
 static int release_control(const char *device, volatile uint8_t *status)
@@ -313,6 +326,25 @@ static int release_control(const char *device, volatile uint8_t *status)
         :
         : "cc", "memory", "lr");
     return success != 0;
+}
+
+static int control_length(const char *device, volatile uint8_t *status,
+                          uint32_t *length)
+{
+    register uint32_t r0 __asm("r0") = DEVICEFS_REQUEST_LENGTH;
+    register uint32_t r1 __asm("r1") = (uint32_t)device;
+    register uint32_t r3 __asm("r3") = (uint32_t)status;
+    register uint32_t r4 __asm("r4") = 0;
+    register uint32_t success __asm("r2");
+    __asm volatile(
+        "swi 0x62744\n\t"
+        "movvc %4, #1\n\t"
+        "movvs %4, #0"
+        : "+r" (r0), "+r" (r1), "+r" (r3), "+r" (r4), "=r" (success)
+        : : "cc", "memory", "lr");
+    if (!success) return 0;
+    *length = r4;
+    return 1;
 }
 
 static int gbpb(int handle, uint8_t *data, uint32_t bytes, int output,
@@ -337,12 +369,10 @@ static int gbpb(int handle, uint8_t *data, uint32_t bytes, int output,
     return 1;
 }
 
-static int control_submit(const btv_usb_device *device, uint8_t *data, uint32_t bytes,
-                          volatile uint8_t **status)
+static int control_submit_words(const btv_usb_device *device, uint8_t *data,
+                                uint32_t request_word, uint32_t length_word,
+                                volatile uint8_t **status)
 {
-    uint32_t request_word, length_word;
-    if (!btv_usb_command_setup(&device->endpoints, bytes, &request_word, &length_word))
-        return 0;
     register uint32_t r0 __asm("r0") = DEVICEFS_USB_REQUEST;
     register uint32_t r1 __asm("r1") = (uint32_t)device->name;
     register uint32_t r2 __asm("r2") = 0;
@@ -363,6 +393,15 @@ static int control_submit(const btv_usb_device *device, uint8_t *data, uint32_t 
         : "cc", "memory", "lr");
     *status = (volatile uint8_t *)r7;
     return success != 0 && r7 != 0;
+}
+
+static int control_submit(const btv_usb_device *device, uint8_t *data, uint32_t bytes,
+                          volatile uint8_t **status)
+{
+    uint32_t request_word, length_word;
+    if (!btv_usb_command_setup(&device->endpoints, bytes, &request_word, &length_word))
+        return 0;
+    return control_submit_words(device, data, request_word, length_word, status);
 }
 
 static uint32_t centiseconds(void)
@@ -821,6 +860,39 @@ int btv_native_usb_submit(btv_native_usb *transport, unsigned int kind,
     return BTV_HOST_BRIDGE_OK;
 }
 
+int btv_native_usb_control(btv_native_usb *transport, uint32_t request_word,
+                           uint32_t length_word, const uint8_t *data,
+                           uint32_t bytes, uint32_t *ticket_id)
+{
+    btv_native_usb_ticket *ticket;
+    uint32_t id, kind;
+    if (ticket_id != NULL) *ticket_id = 0;
+    if (transport == NULL || !transport->opened || transport->removed ||
+        ticket_id == NULL || bytes > BTV_HOST_BRIDGE_IO_BYTES ||
+        (length_word >> 16) != bytes || (request_word & 0x60u) != 0x40u)
+        return BTV_HOST_BRIDGE_INVALID;
+    kind = (request_word & 0x80u) ? BTV_HOST_BRIDGE_CONTROL_IN :
+                                   BTV_HOST_BRIDGE_CONTROL_OUT;
+    if ((kind == BTV_HOST_BRIDGE_CONTROL_IN && (data != NULL || bytes == 0)) ||
+        (kind == BTV_HOST_BRIDGE_CONTROL_OUT && data == NULL && bytes != 0))
+        return BTV_HOST_BRIDGE_INVALID;
+    /* This capability also promises that a late cancellation never writes
+     * into a client buffer after USBDriver has detached the device. */
+    if (!supports_control_length(transport->device.name))
+        return BTV_HOST_BRIDGE_UNSUPPORTED;
+    ticket = new_ticket(transport, kind, bytes, 0, &id);
+    if (ticket == NULL) return BTV_HOST_BRIDGE_BUSY;
+    if (data != NULL) memcpy(ticket->data, data, bytes);
+    if (!control_submit_words(&transport->device, ticket->data, request_word,
+                              length_word, &ticket->control_status))
+    {
+        memset(ticket, 0, sizeof(*ticket));
+        return BTV_HOST_BRIDGE_IO_ERROR;
+    }
+    *ticket_id = id;
+    return BTV_HOST_BRIDGE_OK;
+}
+
 static int finish_ticket(btv_native_usb_ticket *ticket,
                          btv_host_bridge_completion *completion,
                          uint32_t error, uint32_t bytes)
@@ -1071,8 +1143,18 @@ int btv_native_usb_poll(btv_native_usb *transport, uint32_t ticket_id,
         status == USB_STATUS_RETRY)
         return BTV_HOST_BRIDGE_PENDING;
     if (status == USB_STATUS_COMPLETE && !ticket->cancelled)
-        return finish_control_ticket(transport, ticket, completion, 0,
-                                     ticket->limit);
+    {
+        uint32_t bytes = ticket->limit;
+        if ((ticket->kind == BTV_HOST_BRIDGE_CONTROL_IN ||
+             ticket->kind == BTV_HOST_BRIDGE_CONTROL_OUT) &&
+            (!control_length(transport->device.name, ticket->control_status,
+                             &bytes) || bytes > ticket->limit ||
+             (ticket->kind == BTV_HOST_BRIDGE_CONTROL_OUT &&
+              bytes != ticket->limit)))
+            return finish_control_ticket(transport, ticket, completion,
+                                         USB_STATUS_INACTIVE, 0);
+        return finish_control_ticket(transport, ticket, completion, 0, bytes);
+    }
     if (status == USB_STATUS_STALL || status == USB_STATUS_TIMEOUT ||
         status == USB_STATUS_INACTIVE || ticket->cancelled)
         return finish_control_ticket(transport, ticket, completion, status, 0);
