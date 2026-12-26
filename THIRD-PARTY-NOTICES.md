@@ -77,7 +77,10 @@ The installed `rtl8852cu_fw` is an unmodified copy of the upstream
 The Realtek RTBTCore format and controller-identification support uses
 [FreeBSD rtlbtfw](https://cgit.freebsd.org/src/tree/usr.sbin/bluetooth/rtlbtfw)
 as a reference. Copyright (c) 2013 Adrian Chadd; 2019 Vladimir Kondratyev;
-2023 Future Crew LLC. All rights reserved.
+2023 Future Crew LLC. All rights reserved. Intel USB identification and
+version-response formats also reference
+[FreeBSD iwmbtfw](https://cgit.freebsd.org/src/tree/usr.sbin/bluetooth/iwmbtfw)
+by the same authors, under the same licence below.
 
 Redistribution and use in source and binary forms, with or without
 modification, are permitted provided that the following conditions are met:

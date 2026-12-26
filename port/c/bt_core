@@ -2263,6 +2263,7 @@ static void configure(btc_core *core)
 const uint8_t *(*btc_vendor_patch)(uint8_t, uint16_t, uint16_t, uint8_t, uint8_t, uint32_t *);
 int (*btc_vendor_needs_security)(uint8_t, uint16_t, uint16_t);
 int (*btc_vendor_requires_rom)(uint8_t, uint16_t, uint16_t);
+int (*btc_intel_usb_probe)(void);
 void (*btc_vendor_release)(void);
 
 static void boot_pump(btc_core *core)
@@ -2379,7 +2380,10 @@ static void transport_up(btc_core *core)
     btv_hci_bootstrap_skip_extended(&core->boot);
     /* With a patch provider (the module), ask whose chip it is first, so a
      * Realtek one can be sent its patch before Reset. */
-    if (btc_vendor_patch != 0) btv_hci_bootstrap_vendor_probe(&core->boot);
+    if (btc_intel_usb_probe != 0 && btc_intel_usb_probe())
+        btv_hci_bootstrap_intel_probe(&core->boot);
+    else if (btc_vendor_patch != 0)
+        btv_hci_bootstrap_vendor_probe(&core->boot);
     /* The bring-up's timeouts run from the first pump after this. */
     core->boot_rebase = 1;
     btc_note("transport up, bring-up begins", core->now);
@@ -2471,6 +2475,11 @@ static void poll_transport(btc_core *core)
             }
             if (core->state == BTC_BOOTING)
             {
+                int intel_reply = core->boot.vendor == BTV_VENDOR_INTEL_VERSION &&
+                                  core->boot.awaiting && c->bytes >= 5 &&
+                                  c->data[0] == 0x0e && c->data[3] == 0x05 &&
+                                  c->data[4] == 0xfc;
+                int boot_result;
                 btc_note("boot event code|len", c->data[0] << 8 | c->bytes);
                 if (core->boot.vendor == BTV_VENDOR_VERSION && core->boot.awaiting)
                 {
@@ -2488,9 +2497,13 @@ static void poll_transport(btc_core *core)
                                  version.lmp_subversion);
                     }
                 }
-                if (btv_hci_bootstrap_event(&core->boot, c->data, c->bytes,
-                                            core->now) < 0)
-                    fail(core, 0x0404u);
+                boot_result = btv_hci_bootstrap_event(&core->boot, c->data, c->bytes,
+                                                       core->now);
+                if (intel_reply)
+                    btc_note("Intel hardware variant|image",
+                             (uint32_t)core->boot.intel_variant << 8 | core->boot.intel_image);
+                if (boot_result < 0)
+                    fail(core, 0x0400u | core->boot.error);
             }
             else
                 handle_event(core, c->data, c->bytes);

@@ -319,6 +319,58 @@ static void realtek_v2_checks(void)
     }
 }
 
+static void intel_bootstrap(void)
+{
+    static const uint8_t operational[] = {0x0e,13,1,0x05,0xfc,0,0x37,0x0b,1,0x23,0,0,0,0,0};
+    static const uint8_t newer[] = {0x0e,13,1,0x05,0xfc,0,
+                                    0x12,4,0,0x37,0x17,0, 0x1c,1,3};
+    static const uint8_t truncated[] = {0x0e,9,1,0x05,0xfc,0,0x12,4,0,0x37,0x17};
+    static const uint8_t duplicate[] = {0x0e,16,1,0x05,0xfc,0,
+                                        0x12,4,0,0x37,0x17,0, 0x1c,1,3,0x1c,1,1};
+    uint8_t command[260], cold[sizeof operational], newer_cold[sizeof newer];
+    btv_hci_bootstrap boot, probe;
+    CHECK("known Intel USB IDs are restricted to the Intel vendor",
+          btv_hci_intel_usb(0x8087,0x0a2b) && btv_hci_intel_usb(0x8087,0x0029) &&
+          btv_hci_intel_usb(0x8087,0x0032) && !btv_hci_intel_usb(0x8087,0x07dc) &&
+          !btv_hci_intel_usb(0x1234,0x0029));
+    btv_hci_bootstrap_start(&boot,1,0);
+    CHECK("Intel probe starts", btv_hci_bootstrap_intel_probe(&boot));
+    CHECK("Intel read version requests extended format",
+          btv_hci_bootstrap_command(&boot,command,sizeof command)==4 &&
+          command[0]==5 && command[1]==0xfc && command[2]==1 && command[3]==0xff &&
+          btv_hci_bootstrap_sent(&boot,2));
+    probe=boot;
+    CHECK("fixed operational image continues with standard version",
+          btv_hci_bootstrap_event(&probe,operational,sizeof operational,3)==1 &&
+          probe.intel_variant==0x0b && probe.intel_image==3 &&
+          btv_hci_bootstrap_command(&probe,command,sizeof command)==3 &&
+          command[0]==1 && command[1]==0x10);
+    memcpy(cold,operational,sizeof cold); cold[9]=0x06;
+    probe=boot;
+    CHECK("fixed bootloader stops before standard Reset",
+          btv_hci_bootstrap_event(&probe,cold,sizeof cold,3)<0 &&
+          probe.error==BTV_BOOT_INTEL_FIRMWARE_REQUIRED && probe.intel_image==1 &&
+          btv_hci_bootstrap_command(&probe,command,sizeof command)==0);
+    probe=boot;
+    CHECK("TLV operational image continues",
+          btv_hci_bootstrap_event(&probe,newer,sizeof newer,3)==1 &&
+          probe.intel_variant==0x17 && probe.intel_image==3 &&
+          probe.vendor==BTV_VENDOR_VERSION);
+    memcpy(newer_cold,newer,sizeof newer_cold); newer_cold[14]=1;
+    probe=boot;
+    CHECK("TLV bootloader stops with a firmware-needed error",
+          btv_hci_bootstrap_event(&probe,newer_cold,sizeof newer_cold,3)<0 &&
+          probe.error==BTV_BOOT_INTEL_FIRMWARE_REQUIRED && probe.intel_variant==0x17);
+    probe=boot;
+    CHECK("truncated Intel TLV is rejected",
+          btv_hci_bootstrap_event(&probe,truncated,sizeof truncated,3)<0 &&
+          probe.error==BTV_BOOT_BAD_EVENT);
+    probe=boot;
+    CHECK("conflicting Intel image tags are rejected",
+          btv_hci_bootstrap_event(&probe,duplicate,sizeof duplicate,3)<0 &&
+          probe.error==BTV_BOOT_BAD_EVENT);
+}
+
 static void realtek_v2_bootstrap(void)
 {
     static const uint8_t version[] = {0x0e,12,1,1,0x10,0,0x0b,0x0b,0,0x0b,0x5d,0,0x52,0x88};
@@ -641,6 +693,7 @@ int main(void)
     realtek_checks();
     realtek_v2_checks();
     realtek_v2_bootstrap();
+    intel_bootstrap();
     realtek_fragments(252u, 1u);
     realtek_fragments(252u * 130u + 7u, 1u);
     realtek_fragments(128081u + 6u, 40u);

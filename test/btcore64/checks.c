@@ -54,6 +54,7 @@ static int fake_realtek;
 static int fake_realtek_v2;
 static int fake_realtek_cu;
 static int fake_rom_failure;
+static uint8_t fake_intel_image;
 
 static unsigned int boot_reply(uint16_t opcode, uint8_t *e)
 {
@@ -79,6 +80,8 @@ static unsigned int boot_reply(uint16_t opcode, uint8_t *e)
 	case 0xfc6d: if (fake_rom_failure) { n = 6; e[5] = 1; }
 	             else { n = 7; e[6] = 2; } break;
 	case 0xfc61: n = 8; e[6] = 7; e[7] = 0; break;
+	case 0xfc05: n = 15; e[6] = 0x37; e[7] = 0x0b;
+	             e[8] = 1; e[9] = fake_intel_image; break;
 	case 0x1002: n = 70; break;
 	case 0x2002: n = 9; e[6] = 0xfb; e[7] = 0x00; e[8] = 8; break;  /* LE buffer */
 	default: break;
@@ -232,6 +235,7 @@ static int v2_needs_security(uint8_t version, uint16_t revision, uint16_t subver
 static int modern_requires_rom(uint8_t version, uint16_t revision, uint16_t subversion)
 { return v2_needs_security(version, revision, subversion) ||
          (revision == 14 && subversion == 0x8761); }
+static int intel_selected(void) { return 1; }
 void btc_l2cap_link_closed(btc_core *c, uint8_t l) { (void)c; (void)l; }
 void btc_l2cap_receive(btc_core *c, uint8_t l, const uint8_t *p, size_t n)
 { (void)c; (void)l; (void)p; (void)n; }
@@ -1575,6 +1579,28 @@ static void adapter_identification(void)
 	      core.state == BTC_FAILED && core.error == (0x0400u | BTV_BOOT_FIRMWARE_ERROR) &&
 	      patch_calls == 1 && sent_count == 2 && opcode_of(1) == 0xfc6d);
 	fake_realtek = 0;
+	btc_intel_usb_probe = intel_selected;
+	btc_vendor_patch = no_vendor_patch;
+	memset(sent, 0, sizeof sent);
+	sent_count = queue_head = queue_tail = 0;
+	fake_intel_image = 0x23;
+	CHECK("an operational Intel controller starts",
+	      btc_start(&core, (struct btc_profiles *)profiles_storage, &completion, clock_ms));
+	for (i = 0; i < 300 && core.state != BTC_READY && core.state != BTC_FAILED; ++i) pump(1);
+	CHECK("Intel version is queried before ordinary startup",
+	      core.state == BTC_READY && opcode_of(0) == 0xfc05 &&
+	      sent[0].length == 4 && sent[0].bytes[3] == 0xff && opcode_of(1) == 0x1001);
+	memset(sent, 0, sizeof sent);
+	sent_count = queue_head = queue_tail = 0;
+	fake_intel_image = 0x06;
+	CHECK("an Intel bootloader starts probing",
+	      btc_start(&core, (struct btc_profiles *)profiles_storage, &completion, clock_ms));
+	for (i = 0; i < 300 && core.state != BTC_READY && core.state != BTC_FAILED; ++i) pump(1);
+	CHECK("Intel bootloader stops before HCI Reset with the specific error",
+	      core.state == BTC_FAILED && core.error == (0x0400u | BTV_BOOT_INTEL_FIRMWARE_REQUIRED) &&
+	      sent_count == 1 && opcode_of(0) == 0xfc05);
+	fake_intel_image = 0;
+	btc_intel_usb_probe = NULL;
 	fake_realtek_v2 = 0;
 	btc_vendor_needs_security = NULL;
 	btc_vendor_requires_rom = NULL;

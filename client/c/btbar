@@ -18,8 +18,8 @@
 #include <string.h>
 
 #define TASK_NAME "Bluetooth"
-#define VERSION_TEXT "1.15 (26-Dec-26)"
-#define VOICE_VERSION 115
+#define VERSION_TEXT "1.16 (26-Dec-26)"
+#define VOICE_VERSION 116
 
 #define SWI_CORE 0x000d7bc8
 #define SWI_SCAN 0x000d7bc9
@@ -564,6 +564,7 @@ static const char *core_error_text(unsigned int code)
     default: break;
     }
     if ((code & 0x0fffu) == 0x0406u) return "Adapter firmware is missing or unsuitable";
+    if ((code & 0x0fffu) == 0x0407u) return "Intel adapter needs unsupported firmware";
     if ((code & 0xff00u) == 0x0400u) return "The adapter would not start up";
     if ((code & 0xff00u) == 0x0200u) return "The adapter rejected a command";
     return "Bluetooth stopped";

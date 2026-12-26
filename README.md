@@ -1,7 +1,7 @@
 # Bluetooth for RISC OS (32-bit)
 
 A Bluetooth host stack for 32-bit RISC OS 5 that works through a USB
-Bluetooth adapter or supported built-in radios. Version 1.15 (development).
+Bluetooth adapter or supported built-in radios. Version 1.16 (development).
 
 - **Audio:** plays the computer's sound through Bluetooth speakers and
   headphones (A2DP, SBC).
@@ -52,6 +52,11 @@ for mice, keyboards or A2DP. Recognition of an adapter's USB layout does
 not guarantee that its chipset's firmware or all of its features are
 supported; high-speed adapters and other vendor-specific firmware loaders
 have not yet been added.
+
+Some Intel USB controllers are now queried before startup to distinguish an
+operational image from a bootloader. A controller still in bootloader mode
+stops with an Intel firmware message: an Intel firmware loader is not yet
+included. This identification is experimental and has host tests only.
 
 The USB firmware loader includes experimental matches for Realtek RTL8761A,
 RTL8723B, RTL8723D, RTL8821A, RTL8821C and RTL8822B, as well as RTL8761BU.

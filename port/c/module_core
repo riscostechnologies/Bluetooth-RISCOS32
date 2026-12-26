@@ -258,6 +258,13 @@ static int vendor_requires_rom(uint8_t hci_version, uint16_t hci_revision,
            (lmp_subversion == 0x8761u && hci_revision == 0x000eu);
 }
 
+static int intel_usb_probe(void)
+{
+    btv_host_bridge_info info;
+    return btv_host_bridge_is_usb() && btv_host_bridge_inspect(&info) &&
+           btv_hci_intel_usb(info.vendor, info.product);
+}
+
 /* Saves a file under Choices:Bluetooth (the directory made first with
  * OS_File 8), logged. */
 static void write_file(const char *leaf, uint32_t type, const void *start,
@@ -826,6 +833,7 @@ void btm_init(void *pw)
     btc_vendor_patch = make_vendor_patch;
     btc_vendor_needs_security = vendor_needs_security;
     btc_vendor_requires_rom = vendor_requires_rom;
+    btc_intel_usb_probe = intel_usb_probe;
     btc_vendor_release = release_vendor_patch;
     btp_a2dp_set_idle(0);   /* see BTUI_IDLE_DEFAULT */
     memset(&core, 0, sizeof(core));

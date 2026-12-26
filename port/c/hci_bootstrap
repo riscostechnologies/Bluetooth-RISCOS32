@@ -112,6 +112,72 @@ int btv_hci_bootstrap_vendor_probe(btv_hci_bootstrap *boot)
     return 1;
 }
 
+/* Controller identities and response formats reference FreeBSD iwmbtfw,
+ * copyright 2013 Adrian Chadd, 2019 Vladimir Kondratyev and 2023 Future
+ * Crew LLC. See THIRD-PARTY-NOTICES.md. This query only reads state. */
+int btv_hci_intel_usb(uint16_t vendor, uint16_t product)
+{
+    if (vendor != 0x8087u) return 0;
+    switch (product)
+    {
+    case 0x0a2bu: case 0x0aaau: case 0x0025u: case 0x0026u:
+    case 0x0029u: case 0x0032u: case 0x0033u: case 0x0035u:
+    case 0x0036u: return 1;
+    default: return 0;
+    }
+}
+
+int btv_hci_bootstrap_intel_probe(btv_hci_bootstrap *boot)
+{
+    if (boot->stage != BTV_BOOT_RESET || boot->awaiting) return 0;
+    boot->vendor = BTV_VENDOR_INTEL_VERSION;
+    return 1;
+}
+
+/* Intel returns either a ten-byte fixed version or status plus TLVs. Never
+ * infer operational state from a missing, malformed or duplicate field. */
+static int intel_version(btv_hci_bootstrap *boot, const uint8_t *data, size_t n)
+{
+    uint8_t image = 0, variant = 0, have_image = 0, have_chip = 0;
+    size_t at = 1;
+    if (n == 10 && data[1] == 0x37u)
+    {
+        variant = data[2];
+        if (variant != 0x0bu && variant != 0x0cu &&
+            variant != 0x11u && variant != 0x12u &&
+            variant != 0x13u && variant != 0x14u) return 0;
+        image = data[4] == 0x23u ? 3u : data[4] == 0x06u ? 1u : 0u;
+        if (!image) return 0;
+    }
+    else
+    {
+        while (at < n)
+        {
+            uint8_t type, length;
+            if (n - at < 2) return 0;
+            type = data[at++]; length = data[at++];
+            if ((size_t)length > n - at) return 0;
+            if (type == 0x12u)
+            {
+                if (have_chip || length != 4 || data[at + 1] != 0x37u) return 0;
+                variant = data[at + 2] & 0x3fu;
+                have_chip = 1;
+            }
+            else if (type == 0x1cu)
+            {
+                if (have_image || length != 1) return 0;
+                image = data[at];
+                have_image = 1;
+            }
+            at += length;
+        }
+        if (!have_chip || !have_image || (image != 1u && image != 3u)) return 0;
+    }
+    boot->intel_variant = variant;
+    boot->intel_image = image;
+    return 1;
+}
+
 int btv_hci_bootstrap_needs_patch(const btv_hci_bootstrap *boot,
                                   uint8_t *hci_version,
                                   uint16_t *hci_revision,
@@ -174,6 +240,11 @@ static size_t vendor_command(const btv_hci_bootstrap *boot, uint8_t *output,
     uint32_t n;
     if (boot->vendor == BTV_VENDOR_VERSION)
         return btv_hci_command(output, capacity, 0x1001u, NULL, 0);
+    if (boot->vendor == BTV_VENDOR_INTEL_VERSION)
+    {
+        static const uint8_t parameter = 0xff;
+        return btv_hci_command(output, capacity, 0xfc05u, &parameter, 1);
+    }
     if (boot->vendor == BTV_VENDOR_ROM)
         return btv_hci_command(output, capacity, 0xfc6du, NULL, 0);
     if (boot->vendor == BTV_VENDOR_SECURITY)
@@ -224,6 +295,7 @@ static int vendor_event(btv_hci_bootstrap *boot, const uint8_t *packet,
                         uint32_t now)
 {
     uint16_t expected = boot->vendor == BTV_VENDOR_VERSION ? 0x1001u :
+                        boot->vendor == BTV_VENDOR_INTEL_VERSION ? 0xfc05u :
                         boot->vendor == BTV_VENDOR_ROM ? 0xfc6du :
                         boot->vendor == BTV_VENDOR_SECURITY ? 0xfc61u : 0xfc20u;
     if (!boot->awaiting || opcode != expected) return 0;
@@ -232,6 +304,14 @@ static int vendor_event(btv_hci_bootstrap *boot, const uint8_t *packet,
     boot->changed = now;
     switch (boot->vendor)
     {
+    case BTV_VENDOR_INTEL_VERSION:
+        if (packet[0] != 0x0e || status != 0 || bytes < 6 ||
+            !intel_version(boot, packet + 5, bytes - 5))
+            return fail(boot, status ? BTV_BOOT_CONTROLLER_ERROR : BTV_BOOT_BAD_EVENT, status);
+        if (boot->intel_image == 1u)
+            return fail(boot, BTV_BOOT_INTEL_FIRMWARE_REQUIRED, 0);
+        boot->vendor = BTV_VENDOR_VERSION;
+        return 1;
     case BTV_VENDOR_VERSION:
         /* 0e 0c n op op status ver rev(2) lmp_ver manufacturer(2) subver(2) */
         if (packet[0] != 0x0e || status != 0 || bytes < 14)
