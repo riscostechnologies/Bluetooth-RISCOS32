@@ -1073,6 +1073,17 @@ static void hid_outgoing(void)
 		      btp_key_take_steps(&core) == 1 && btp_key_take_mutes(&core) == 1);
 	}
 	{
+		static const uint8_t buttons[] = { 0xa1, 2, 0, 0x09 };
+		btv_hid_extras_parser parser;
+		btv_hid_extras_init(&h->extras, &parser);
+		btv_hid_extras_feed(&h->extras, &parser, consumer_wide, sizeof consumer_wide);
+		memset(h->last_consumer, 0, sizeof h->last_consumer);
+		hid_report_from_device(buttons, sizeof buttons);
+		pump(5);
+		CHECK("classic wide media report delivers volume and mute past bit eight",
+		      btp_key_take_steps(&core) == 1 && btp_key_take_mutes(&core) == 1);
+	}
+	{
 		static const uint8_t bitmap_map[] = {
 			0x05,1,0x09,6,0xa1,1,0x85,3,0x05,7,0x19,4,0x29,11,
 			0x15,0,0x25,1,0x75,1,0x95,8,0x81,2,0xc0

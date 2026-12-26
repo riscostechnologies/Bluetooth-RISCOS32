@@ -55,6 +55,14 @@ static void consumer(void)
 		0x09,0xe2,0x81,2,0x09,0xcd,0x81,2,0xc0
 	};
 	static const uint8_t split_report[] = { 0x22 };
+	/* Twelve distinct usages in one Input item, as a multimedia keyboard can
+	 * describe them. The second byte exercises controls beyond the old limit. */
+	static const uint8_t wide_report[] = { 0x01, 0x09 };
+	static const uint8_t wide_adjacent[] = {
+		0x05,0x0c,0x09,1,0xa1,1,0x85,2,0x15,0,0x25,1,0x75,1,
+		0x95,2,0x09,0xea,0x09,0xcd,0x81,2,
+		0x95,10,0x19,0xe0,0x29,0xe9,0x81,2,0xc0
+	};
 
 	printf("consumer keys\n");
 	parse(consumer_array, sizeof consumer_array, &x);
@@ -83,6 +91,20 @@ static void consumer(void)
 	CHECK("both separated groups on the same report decode",
 	      btv_hid_extras_decode(&x, 3, split_report, sizeof split_report, &e) &&
 	      e.consumer_count == 2 && e.consumer_usage[0] == 0xea && e.consumer_usage[1] == 0xcd);
+	parse(consumer_wide, sizeof consumer_wide, &x);
+	CHECK("twelve consumer bits fit into the existing two layouts",
+	      x.consumer_used == 2 && x.consumer[0].count == 8 &&
+	      x.consumer[1].count == 4 && x.consumer[1].offset == 8 &&
+	      x.consumer[1].usage[0] == 0xe9 && x.consumer[1].usage[3] == 0xe2);
+	CHECK("controls on both sides of the byte boundary decode distinctly",
+	      btv_hid_extras_decode(&x, 2, wide_report, sizeof wide_report, &e) &&
+	      e.consumer_count == 3 && e.consumer_usage[0] == 0xcd &&
+	      e.consumer_usage[1] == 0xe9 && e.consumer_usage[2] == 0xe2);
+	parse(wide_adjacent, sizeof wide_adjacent, &x);
+	CHECK("a long adjacent item fills the first slot then continues in the second",
+	      x.consumer_used == 2 && x.consumer[0].count == 8 &&
+	      x.consumer[1].count == 4 && x.consumer[1].usage[0] == 0xe6 &&
+	      x.consumer[1].usage[3] == 0xe9);
 	CHECK("a pointer or keyboard map has none", ({
 		btv_hid_extras y;
 		static const uint8_t kbd[] = { 0x05, 0x01, 0x09, 0x06, 0xa1, 0x01, 0x05, 0x07,

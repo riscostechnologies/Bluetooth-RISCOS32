@@ -70,7 +70,8 @@ typedef struct btv_hid_extras_parser
     uint16_t page, size, count;
     int32_t minimum, maximum;
     uint8_t report_id;
-    uint32_t usages[8];
+    /* Two stored consumer layouts can together describe sixteen controls. */
+    uint32_t usages[2 * BTV_XCONSUMER_BITS];
     uint32_t range_min, range_max;
     struct { uint16_t page, size, count; int32_t minimum, maximum; uint8_t report_id; }
         stack[2];

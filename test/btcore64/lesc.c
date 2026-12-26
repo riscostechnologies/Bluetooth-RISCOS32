@@ -52,9 +52,11 @@ void btp_hid_extras_deliver(btc_core *core, uint8_t link, const btv_hid_extra_ev
 	unsigned int i;
 
 	(void)core; (void)link; (void)pad;
-	if (e->consumer)
+	if (e->consumer) {
+		last_extra = *e;
 		for (i = 0; i < e->consumer_count; i++)
 			if (last[0] != e->consumer_usage[i]) { consumer_presses++; last[0] = e->consumer_usage[i]; }
+	}
 	if (e->pad) { pad_deliveries++; last_extra = *e; *attached = 1; }
 }
 void btp_hid_extras_detach(btc_core *core, btv_hid_pad *pad, uint8_t *attached)
@@ -1095,6 +1097,21 @@ static void extras_over_le(void)
 	k = btc_key_find(&core, PEER);
 	CHECK("the layout is kept with the bond", k != NULL && k->gatt.valid &&
 	      k->gatt.extras.consumer_used == 1);
+
+	reset_world();
+	scenario = JUST_WORKS;
+	cur_map = consumer_wide; cur_map_len = sizeof consumer_wide;
+	connect_and_drive();
+	CHECK("a wide consumer map is discovered over Low Energy",
+	      le()->state == BTP_LE_READY && le()->extras.consumer_used == 2);
+	{
+		static const uint8_t buttons[] = { 0, 0x09 };
+		notify(H_MOUSE_IN, buttons, sizeof buttons);
+		pump(6);
+		CHECK("Low Energy delivers volume and mute past bit eight",
+		      consumer_presses == 2 && last_extra.consumer_count == 2 &&
+		      last_extra.consumer_usage[0] == 0xe9 && last_extra.consumer_usage[1] == 0xe2);
+	}
 
 	reset_world();
 	scenario = JUST_WORKS;

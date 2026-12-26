@@ -1,14 +1,15 @@
 # Bluetooth for RISC OS (32-bit)
 
 A Bluetooth host stack for 32-bit RISC OS 5 that works through a USB
-Bluetooth adapter or supported built-in radios. Version 1.23 (development).
+Bluetooth adapter or supported built-in radios. Version 1.26 (development).
 
 - **Audio:** plays the computer's sound through Bluetooth speakers and
   headphones (A2DP, SBC).
 - **Input:** works with Bluetooth mice and keyboards, both classic (HID)
   and Low Energy (HID over GATT, with LE Secure Connections pairing).
-- **Controls:** supports common game-controller axes and keyboard media keys,
-  including unsigned axis ranges and media keys in separate report fields.
+- **Controls:** supports common game-controller axes and keyboard volume and
+  mute controls, including unsigned axis ranges and controls in separate or
+  wider report fields.
 - **Keyboard reports:** supports keyboard bitmap reports, including more
   than six simultaneous keys, over classic Bluetooth and Low Energy.
 - **Reconnection:** paired devices come back by themselves at start-up and
@@ -124,6 +125,12 @@ Short keyboard reports leave incomplete key or modifier groups unchanged;
 complete groups can still update. Partially received pointer axes produce no
 movement. These behaviors have host simulations for classic and Low Energy
 input and have not yet been verified on physical hardware.
+
+Consumer-control bitmaps can describe up to 16 controls across two stored
+layouts, including volume and mute controls after the eighth bit. Up to four
+simultaneous consumer usages are decoded; currently volume up, volume down
+and mute have desktop actions. This change is tested in host simulations for
+classic and Low Energy input; physical-device testing is still needed.
 
 Older cached keyboard layouts that contain modifiers but no recognised keys
 are read again without removing the bond. Existing ordinary keyboard and mouse

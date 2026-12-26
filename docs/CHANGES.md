@@ -1,5 +1,14 @@
 # BluetoothVoice changes
 
+## Development build 1.26 (26 Dec 2026)
+
+* Consumer-control bitmaps with more than eight controls use both existing
+  layout slots, allowing volume and mute keys past the eighth bit to work.
+  The stored pairing format is unchanged. Older cached layouts that missed
+  these controls may need re-pairing so the descriptor is read again.
+* Parser, classic HID and Low Energy host simulations pass; physical-device
+  testing is pending. This does not add support for further radio chipsets.
+
 ## Development build 1.25 (26 Dec 2026)
 
 * Incomplete keyboard key or modifier groups leave their previous state alone,
