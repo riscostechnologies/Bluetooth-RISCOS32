@@ -1,5 +1,15 @@
 # BluetoothVoice changes
 
+## Development build 1.29 (26 Dec 2026)
+
+* If a USB radio opens but fails while starting, the next start prefers an
+  available alternative USB or built-in radio. A lone radio is still retried;
+  exclusions are temporary and clear when startup succeeds or is cancelled.
+  Failures after Ready do not silently move an active session.
+* Host tests cover multiple radios, missing or busy alternatives, record
+  release failure and the module's startup-state transitions. Physical RISC OS
+  testing is pending.
+
 ## Development build 1.28 (26 Dec 2026)
 
 * Extend the experimental legacy Intel loader to USB ID `8087:07dc` and six

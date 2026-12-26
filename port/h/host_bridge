@@ -60,6 +60,10 @@ int btv_host_bridge_inspect(btv_host_bridge_info *info);
 /* The adapter's DeviceFS name ("USB20") once one has been found, else NULL. */
 const char *btv_host_bridge_device_name(void);
 int btv_host_bridge_open(uint32_t *windows_error);
+/* On startup failure, prefer an available alternative on the next start.
+ * Clear the temporary exclusions when startup succeeds or is cancelled. */
+int btv_host_bridge_start_failed(void);
+void btv_host_bridge_reset_start_failures(void);
 int btv_host_bridge_voice(uint8_t alternate, uint32_t *windows_error);
 int btv_host_bridge_submit(unsigned int kind, const uint8_t *data,
                            uint32_t bytes, uint32_t packets,

@@ -42,6 +42,16 @@ can be opened, the bridge tries an available built-in Pinebook Pro or Raspberry
 Pi radio. The actual selected controller identity is used for firmware startup.
 The fallback has host tests but has not yet been verified on physical hardware.
 
+If an opened native radio fails before Ready, the module records its current
+DeviceFS name only when another suitable USB controller or built-in radio is
+available. On the next start, discovery skips recorded names; the desktop's
+existing retry loop normally requests that start. Names are temporary, bounded
+to eight, and cleared after Ready, cancellation, exhaustion, or an alternative
+open failure. An adapter that fails after Ready is not excluded. A pending USB
+control request still prevents reuse of its native workspace until it drains;
+the exclusion does not relax that ownership rule. Host tests exercise these
+decisions and simulated selection, but not physical hot-plug or startup.
+
 All DeviceFS special fields use the shared `btv_usb_stream_path` builder. Its
 semicolon-separated output is the only supported pathname construction path.
 Each stream handle is retained until the final ticket using it has drained.

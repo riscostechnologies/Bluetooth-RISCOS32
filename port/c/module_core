@@ -609,6 +609,7 @@ static void settings_load(void)
         /* The controller was brought up at boot before the settings could
          * be read; they say it is to be off. */
         btv_host_bridge_note("settings:", "Bluetooth is off in the settings: stopping");
+        btv_host_bridge_reset_start_failures();
         btc_stop(&core);
     }
     else if (core.state == BTC_READY)
@@ -751,9 +752,15 @@ static void pump(void)
 
 static void pump_body(void)
 {
+    unsigned int before;
     btm_boot_start();
     settings_step(now_ms());
+    before = core.state;
     btc_pump(&core, now_ms());
+    if ((before == BTC_BOOTING || before == BTC_CONFIGURING) && core.state == BTC_FAILED)
+        (void)btv_host_bridge_start_failed();
+    if (before != BTC_READY && core.state == BTC_READY)
+        btv_host_bridge_reset_start_failures();
     if (core.state == BTC_READY && discoverable_wanted != core.discoverable)
         btc_discoverable(&core, discoverable_wanted);
     if (core.state == BTC_FAILED || (core.state == BTC_STOPPING &&
@@ -1182,6 +1189,7 @@ _kernel_oserror *btm_swi(int swi, _kernel_swi_regs *r)
         if (r->r[1] == 1)
         {
             btv_host_bridge_note("core stop requested", NULL);
+            btv_host_bridge_reset_start_failures();
             btc_stop(&core);
             return NULL;
         }

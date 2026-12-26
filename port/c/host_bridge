@@ -107,6 +107,13 @@ int btv_host_bridge_inspect(btv_host_bridge_info *info)
                 info->product = 0x4345;
                 return 1;
             }
+            /* An alternative may have gone away between retries. Do not
+             * leave the only remaining radio permanently excluded. */
+            if (btv_native_usb_has_exclusions())
+            {
+                btv_native_usb_reset_start_failures();
+                native_found = btv_native_usb_inspect(&native_backend);
+            }
             if (!native_found) return 0;
         }
         selected_backend = BRIDGE_NATIVE;
@@ -148,13 +155,19 @@ int btv_host_bridge_open(uint32_t *windows_error)
     uint32_t values[6] = { 2, 0, 0, 0, 0, 0 };
     if (selected_backend == BRIDGE_UART)
     {
+        int ok;
         if (windows_error != 0) *windows_error = 0;
-        return btv_uart_open() ? BTV_HOST_BRIDGE_OK : BTV_HOST_BRIDGE_IO_ERROR;
+        ok = btv_uart_open();
+        if (!ok) btv_native_usb_reset_start_failures();
+        return ok ? BTV_HOST_BRIDGE_OK : BTV_HOST_BRIDGE_IO_ERROR;
     }
     if (selected_backend == BRIDGE_RO5)
     {
+        int ok;
         if (windows_error != 0) *windows_error = 0;
-        return btv_ro5_open() ? BTV_HOST_BRIDGE_OK : BTV_HOST_BRIDGE_IO_ERROR;
+        ok = btv_ro5_open();
+        if (!ok) btv_native_usb_reset_start_failures();
+        return ok ? BTV_HOST_BRIDGE_OK : BTV_HOST_BRIDGE_IO_ERROR;
     }
     if (selected_backend == BRIDGE_NATIVE)
     {
@@ -172,9 +185,41 @@ int btv_host_bridge_open(uint32_t *windows_error)
             selected_backend = BRIDGE_RO5;
             return BTV_HOST_BRIDGE_OK;
         }
+        /* The replacement may have become busy or disappeared. Permit the
+         * earlier controller to be retried on the next start. */
+        btv_native_usb_reset_start_failures();
         return BTV_HOST_BRIDGE_IO_ERROR;
     }
     return result_call(values, windows_error);
+}
+
+int btv_host_bridge_start_failed(void)
+{
+    if (selected_backend != BRIDGE_NATIVE || !native_backend.opened ||
+        native_backend.removed)
+    {
+        btv_native_usb_reset_start_failures();
+        return 0;
+    }
+    if (!btv_native_usb_has_alternative(&native_backend) &&
+        !btv_uart_inspect() && !btv_ro5_inspect())
+    {
+        btv_native_usb_reset_start_failures();
+        return 0;
+    }
+    if (!btv_native_usb_exclude_failed(&native_backend))
+    {
+        btv_native_usb_reset_start_failures();
+        return 0;
+    }
+    btv_host_bridge_note("startup failed; next start tries another radio:",
+                         native_backend.device.name);
+    return 1;
+}
+
+void btv_host_bridge_reset_start_failures(void)
+{
+    btv_native_usb_reset_start_failures();
 }
 
 int btv_host_bridge_voice(uint8_t alternate, uint32_t *windows_error)

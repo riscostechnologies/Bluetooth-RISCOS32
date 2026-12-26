@@ -590,6 +590,61 @@ int btv_native_usb_reap(btv_native_usb *transport)
     return !active;
 }
 
+/* Startup fallback excludes only current USB enumeration names, and only
+ * for a bounded retry sequence. Never mutate an open transport to probe. */
+#define START_FAILURE_LIMIT 8u
+static char start_failed_names[START_FAILURE_LIMIT][20];
+static unsigned int start_failed_count;
+
+static int start_failed_name(const char *name)
+{
+    unsigned int i;
+    for (i = 0; i < start_failed_count; ++i)
+        if (strcmp(start_failed_names[i], name) == 0) return 1;
+    return 0;
+}
+
+int btv_native_usb_has_exclusions(void) { return start_failed_count != 0; }
+
+void btv_native_usb_reset_start_failures(void)
+{
+    start_failed_count = 0;
+}
+
+int btv_native_usb_exclude_failed(const btv_native_usb *transport)
+{
+    if (transport == NULL || !transport->opened || transport->removed ||
+        !transport->detected || transport->device.name[0] == 0 ||
+        start_failed_name(transport->device.name) ||
+        start_failed_count == START_FAILURE_LIMIT) return 0;
+    memcpy(start_failed_names[start_failed_count++], transport->device.name,
+           sizeof(transport->device.name));
+    return 1;
+}
+
+int btv_native_usb_has_alternative(const btv_native_usb *transport)
+{
+    btv_usb_device candidate;
+    uint8_t *answer, *next, *record;
+    int found = 0, valid = 1;
+    if (transport == NULL || !transport->opened || transport->removed ||
+        !transport->detected || !service_connected(&answer)) return 0;
+    while (answer != NULL)
+    {
+        unsigned int size;
+        memcpy(&next, answer, sizeof(next));
+        record = answer + sizeof(next);
+        size = (unsigned int)record[0] | ((unsigned int)record[1] << 8);
+        if (!found && btv_usb_service_decode(record, size, 0, &candidate) == BTV_USB_READY &&
+            strcmp(candidate.name, transport->device.name) != 0 &&
+            !start_failed_name(candidate.name) && supports_async_control(candidate.name))
+            found = 1;
+        if (!free_service_record(answer)) valid = 0;
+        answer = next;
+    }
+    return found && valid;
+}
+
 int btv_native_usb_inspect(btv_native_usb *transport)
 {
     /* btv_native_usb holds every ticket's copied payload and is far larger
@@ -610,7 +665,8 @@ int btv_native_usb_inspect(btv_native_usb *transport)
         record = answer + sizeof(next);
         size = (unsigned int)record[0] | ((unsigned int)record[1] << 8);
         if (!async_control &&
-            btv_usb_service_decode(record, size, 0, &device) == BTV_USB_READY)
+            btv_usb_service_decode(record, size, 0, &device) == BTV_USB_READY &&
+            !start_failed_name(device.name))
         {
             uint8_t candidate_async = (uint8_t)supports_async_control(device.name);
             /* Keep the first adapter for diagnostics if none can run, but
@@ -724,6 +780,7 @@ int btv_native_usb_open(btv_native_usb *transport)
         if (!opened &&
             btv_usb_service_decode(record, size, 0, &candidate) == BTV_USB_READY &&
             strcmp(candidate.name, initial.name) != 0 &&
+            !start_failed_name(candidate.name) &&
             supports_async_control(candidate.name))
         {
             transport->device = candidate;

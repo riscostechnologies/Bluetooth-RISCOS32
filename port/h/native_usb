@@ -82,6 +82,11 @@ typedef struct btv_native_usb
 /* Reap timed-out requests without blocking; zero means the workspace is
  * still owned by USBDriver and must not be reused or unloaded. */
 int btv_native_usb_reap(btv_native_usb *transport);
+/* Temporary exclusions apply only to one startup retry sequence. */
+int btv_native_usb_has_alternative(const btv_native_usb *transport);
+int btv_native_usb_exclude_failed(const btv_native_usb *transport);
+int btv_native_usb_has_exclusions(void);
+void btv_native_usb_reset_start_failures(void);
 int btv_native_usb_inspect(btv_native_usb *transport);
 int btv_native_usb_open(btv_native_usb *transport);
 int btv_native_usb_voice(btv_native_usb *transport, uint8_t alternate);

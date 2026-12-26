@@ -30,7 +30,7 @@ import sys
 base = Path(sys.argv[1])
 usb=(base / 'port/c/native_usb').read_text()
 host=(base / 'port/c/host_bridge').read_text()
-usb=usb[usb.index('int btv_native_usb_inspect('):usb.index('int btv_native_usb_submit(')]
+usb=usb[usb.index('/* Startup fallback excludes'):usb.index('int btv_native_usb_submit(')]
 host=host[host.index('int btv_host_bridge_inspect('):host.index('int btv_host_bridge_voice(')]
 pre=r'''
 #include <stdio.h>
@@ -48,10 +48,11 @@ static btv_native_usb native_backend;
 static unsigned char nodes[3][128];
 static int n_nodes, freed, service_ok=1, pine, pi, pine_open, pi_open;
 static char opened_paths[16][128];
-static int n_opened, n_closed, first_attempts, first_handles, fail_stage, fail_free, usb1_async;
+static int n_opened, n_closed, first_attempts, first_handles, fail_stage, fail_free, usb1_async, usb2_fail;
 static int open_handle(const char *path, int output) {
     (void)output;
     if (strstr(path,"USB1") && ++first_attempts == fail_stage) return 0;
+    if (strstr(path,"USB2") && usb2_fail) return 0;
     assert(n_opened < 16);
     strcpy(opened_paths[n_opened], path);
     return ++n_opened;
@@ -71,6 +72,7 @@ static int btv_uart_is_open(void) { return pine_open; }
 static int btv_ro5_is_open(void) { return pi_open; }
 static int btv_uart_open(void) { return pine_open=1; }
 static int btv_ro5_open(void) { return pi_open=1; }
+void btv_host_bridge_note(const char *a, const char *b) { (void)a; (void)b; }
 static int bridge_call(uint32_t r[6]) { (void)r; return 0; }
 static int find_alternate(btv_native_usb *t, uint8_t a, btv_usb_device *d) { (void)t; (void)a; (void)d; return 0; }
 '''
@@ -88,7 +90,7 @@ static void setup(int count, const char *first, const char *second) {
         memcpy(dev+18,config,sizeof config);
     }
 }
-static void reset(void) { selected_backend=BRIDGE_NONE; memset(&native_backend,0,sizeof native_backend); pine=pi=pine_open=pi_open=0; n_opened=n_closed=first_attempts=first_handles=fail_stage=fail_free=usb1_async=0; }
+static void reset(void) { selected_backend=BRIDGE_NONE; memset(&native_backend,0,sizeof native_backend); btv_native_usb_reset_start_failures(); pine=pi=pine_open=pi_open=0; n_opened=n_closed=first_attempts=first_handles=fail_stage=fail_free=usb1_async=usb2_fail=0; }
 int main(void) {
     btv_host_bridge_info info;
     reset(); setup(2,"USB1","USB2");
@@ -177,6 +179,59 @@ int main(void) {
         assert(btv_host_bridge_open(&error)==BTV_HOST_BRIDGE_IO_ERROR &&
                selected_backend==BRIDGE_NATIVE && n_opened==n_closed);
     }
+    {
+        uint32_t error=0;
+        reset(); setup(2,"USB1","USB2"); usb1_async=1;
+        assert(btv_host_bridge_inspect(&info) && btv_host_bridge_open(&error)==BTV_HOST_BRIDGE_OK);
+        assert(!strcmp(native_backend.device.name,"USB1"));
+        assert(btv_host_bridge_start_failed() && btv_native_usb_has_exclusions());
+        native_backend.opened=0; n_opened=0;
+        assert(btv_host_bridge_inspect(&info) && !strcmp(native_backend.device.name,"USB2"));
+        assert(btv_host_bridge_open(&error)==BTV_HOST_BRIDGE_OK && !strcmp(native_backend.device.name,"USB2"));
+        /* No third radio: permit the original radio on a later retry. */
+        assert(!btv_host_bridge_start_failed() && !btv_native_usb_has_exclusions());
+        native_backend.opened=0;
+        assert(btv_host_bridge_inspect(&info) && !strcmp(native_backend.device.name,"USB1"));
+
+        /* A single adapter remains eligible for its ordinary retry. */
+        reset(); setup(1,"USB1",NULL); usb1_async=1;
+        assert(btv_host_bridge_inspect(&info) && btv_host_bridge_open(&error)==BTV_HOST_BRIDGE_OK);
+        assert(!btv_host_bridge_start_failed() && !btv_native_usb_has_exclusions());
+        native_backend.opened=0;
+        assert(btv_host_bridge_inspect(&info) && !strcmp(native_backend.device.name,"USB1"));
+
+        /* A built-in radio is a valid fallback after USB startup fails. */
+        reset(); setup(1,"USB1",NULL); usb1_async=1; pi=1;
+        assert(btv_host_bridge_inspect(&info) && btv_host_bridge_open(&error)==BTV_HOST_BRIDGE_OK);
+        assert(btv_host_bridge_start_failed()); native_backend.opened=0;
+        assert(btv_host_bridge_inspect(&info) && selected_backend==BRIDGE_RO5);
+        assert(btv_host_bridge_open(&error)==BTV_HOST_BRIDGE_OK && pi_open);
+        /* A built-in radio that itself fails must not hide the USB radio. */
+        assert(!btv_host_bridge_start_failed() && !btv_native_usb_has_exclusions());
+
+        /* An alternative unplugged after failure must not hide the first. */
+        reset(); setup(2,"USB1","USB2"); usb1_async=1;
+        assert(btv_host_bridge_inspect(&info) && btv_host_bridge_open(&error)==BTV_HOST_BRIDGE_OK);
+        assert(btv_host_bridge_start_failed()); native_backend.opened=0;
+        setup(1,"USB1",NULL);
+        assert(btv_host_bridge_inspect(&info) && !strcmp(native_backend.device.name,"USB1") &&
+               !btv_native_usb_has_exclusions());
+
+        /* If the replacement exists but cannot open, retrying may use the
+         * original controller rather than repeatedly choosing the busy one. */
+        reset(); setup(2,"USB1","USB2"); usb1_async=1;
+        assert(btv_host_bridge_inspect(&info) && btv_host_bridge_open(&error)==BTV_HOST_BRIDGE_OK);
+        assert(btv_host_bridge_start_failed()); native_backend.opened=0; usb2_fail=1;
+        assert(btv_host_bridge_inspect(&info) && !strcmp(native_backend.device.name,"USB2"));
+        assert(btv_host_bridge_open(&error)==BTV_HOST_BRIDGE_IO_ERROR && !btv_native_usb_has_exclusions());
+        assert(btv_host_bridge_inspect(&info) && !strcmp(native_backend.device.name,"USB1"));
+
+        /* A failed service-record release cannot schedule a fallback. */
+        reset(); setup(2,"USB1","USB2"); usb1_async=1;
+        assert(btv_host_bridge_inspect(&info) && btv_host_bridge_open(&error)==BTV_HOST_BRIDGE_OK);
+        fail_free=freed+1;
+        assert(!btv_host_bridge_start_failed() && !btv_native_usb_has_exclusions());
+    }
     puts("adapter selection, fallback and composite stream opening passed");
     return 0;
 }
@@ -185,6 +240,46 @@ Path(sys.argv[2]).write_text(pre+usb+host+post)
 PYTEST
 gcc $CF -std=c99 "$O/selection.c" $(src usb_service usb_transport usb_stream_path) -o "$O/selection"
 "$O/selection"
+
+# Check the real module pump's fallback decision, including failures after the
+# radio is Ready, which must not silently move a live session to another one.
+python3 - "$B" "$O/start-fallback.c" <<'PYTEST'
+from pathlib import Path
+import sys
+source=(Path(sys.argv[1])/'port/c/module_core').read_text()
+start=source.index('static void pump_body(void)\n{')
+end=source.index('    if (core.state == BTC_READY && discoverable_wanted',start)
+body=source[start:end]+'}\n'
+pre=r'''
+#include <assert.h>
+#include <stdint.h>
+#include <stdio.h>
+enum { BTC_OFF, BTC_BOOTING, BTC_CONFIGURING, BTC_READY, BTC_FAILED, BTC_STOPPING };
+static struct { unsigned int state; } core;
+static unsigned int next_state, failures, resets;
+static void btm_boot_start(void) {}
+static void settings_step(uint32_t n) { (void)n; }
+static uint32_t now_ms(void) { return 1; }
+static void btc_pump(void *p,uint32_t n) { (void)p; (void)n; core.state=next_state; }
+static int btv_host_bridge_start_failed(void) { ++failures; return 1; }
+static void btv_host_bridge_reset_start_failures(void) { ++resets; }
+'''
+post=r'''
+int main(void) {
+    core.state=BTC_BOOTING; next_state=BTC_FAILED; pump_body(); assert(failures==1 && resets==0);
+    core.state=BTC_CONFIGURING; next_state=BTC_FAILED; pump_body(); assert(failures==2);
+    core.state=BTC_READY; next_state=BTC_FAILED; pump_body(); assert(failures==2);
+    core.state=BTC_STOPPING; next_state=BTC_FAILED; pump_body(); assert(failures==2);
+    core.state=BTC_CONFIGURING; next_state=BTC_READY; pump_body(); assert(resets==1);
+    core.state=BTC_READY; next_state=BTC_READY; pump_body(); assert(resets==1);
+    puts("startup failure fallback excludes only failed startup radios");
+    return 0;
+}
+'''
+Path(sys.argv[2]).write_text(pre+body+post)
+PYTEST
+gcc $CF -std=c99 "$O/start-fallback.c" -o "$O/start-fallback"
+"$O/start-fallback"
 
 # Exercise the actual native bulk-output state machine with deterministic
 # transfer failures. Firmware packets must never be resent after a stall.
