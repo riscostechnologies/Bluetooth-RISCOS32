@@ -47,6 +47,14 @@ static void consumer(void)
 	btv_hid_extra_event e;
 	static const uint8_t r_array[] = { 0xe9, 0x00 };          /* Volume Increment */
 	static const uint8_t r_bits[] = { 0x0a };                 /* down and play/pause */
+	static const uint8_t split[] = {
+		0x05,0x0c,0x09,0x01,0xa1,0x01,0x85,0x03,
+		0x15,0,0x25,1,0x75,1,0x95,1,
+		0x09,0xe9,0x81,2,0x09,0xea,0x81,2,
+		0x95,2,0x81,1,0x95,1,
+		0x09,0xe2,0x81,2,0x09,0xcd,0x81,2,0xc0
+	};
+	static const uint8_t split_report[] = { 0x22 };
 
 	printf("consumer keys\n");
 	parse(consumer_array, sizeof consumer_array, &x);
@@ -69,6 +77,12 @@ static void consumer(void)
 	      btv_hid_extras_decode(&x, 3, r_bits, sizeof r_bits, &e) &&
 	      e.consumer_count == 2 && e.consumer_usage[0] == 0xea &&
 	      e.consumer_usage[1] == 0xcd);
+	parse(split, sizeof split, &x);
+	CHECK("individual consumer inputs are grouped across padding",
+	      x.consumer_used == 2 && x.consumer[0].count == 2 && x.consumer[1].count == 2);
+	CHECK("both separated groups on the same report decode",
+	      btv_hid_extras_decode(&x, 3, split_report, sizeof split_report, &e) &&
+	      e.consumer_count == 2 && e.consumer_usage[0] == 0xea && e.consumer_usage[1] == 0xcd);
 	CHECK("a pointer or keyboard map has none", ({
 		btv_hid_extras y;
 		static const uint8_t kbd[] = { 0x05, 0x01, 0x09, 0x06, 0xa1, 0x01, 0x05, 0x07,
@@ -150,6 +164,89 @@ static void pad(void)
 		btv_hid_pad_release_all(&p, &sink);
 		CHECK("release_all lets everything go", log.log[log.n - 1] == -BTV_KEY_CursorDown - 1);
 	}
+}
+
+static void axis_ranges(void)
+{
+	static const uint8_t u8[] = {
+		0x05,1,0x09,5,0xa1,1,0x09,0x30,0x15,0,0x25,0xff,
+		0x75,8,0x95,1,0x81,2,0xc0
+	};
+	static const uint8_t u16[] = {
+		0x05,1,0x09,5,0xa1,1,0x09,0x30,0x15,0,0x26,0xff,0xff,
+		0x75,16,0x95,1,0x81,2,0xc0
+	};
+	static const uint8_t s32[] = {
+		0x05,1,0x09,5,0xa1,1,0x09,0x30,0x17,0,0,0,0x80,
+		0x27,0xff,0xff,0xff,0x7f,0x75,32,0x95,1,0x81,2,0xc0
+	};
+	static const uint8_t u32[] = {
+		0x05,1,0x09,5,0xa1,1,0x09,0x30,0x15,0,
+		0x27,0xff,0xff,0xff,0xff,0x75,32,0x95,1,0x81,2,0xc0
+	};
+	btv_hid_extras x;
+	btv_hid_extra_event e;
+	uint8_t r[4] = {0,0,0,0};
+	parse(u8, sizeof u8, &x);
+	CHECK("one-byte unsigned maximum is 255", x.axis[0].used && x.axis[0].maximum == 255);
+	CHECK("unsigned 8-bit low maps left", btv_hid_extras_decode(&x, 0, r, 1, &e) && e.axis[0] == -32768);
+	r[0] = 0x80;
+	CHECK("unsigned 8-bit midpoint maps near centre", btv_hid_extras_decode(&x, 0, r, 1, &e) && e.axis[0] >= 0 && e.axis[0] < 256);
+	r[0] = 0xff;
+	CHECK("unsigned 8-bit high maps right", btv_hid_extras_decode(&x, 0, r, 1, &e) && e.axis[0] == 32767);
+	{
+		btv_hid_pad pad;
+		btv_hid_sink sink;
+		struct keylog log;
+		memset(&log, 0, sizeof log); memset(&sink, 0, sizeof sink);
+		sink.context = &log; sink.key = on_key;
+		btv_hid_pad_init(&pad);
+		btv_hid_pad_event(&pad, &e, &sink);
+		CHECK("unsigned controller axis reaches the cursor keys",
+		      log.n == 1 && log.log[0] == BTV_KEY_CursorRight);
+	}
+	parse(u16, sizeof u16, &x);
+	CHECK("two-byte unsigned maximum is 65535", x.axis[0].maximum == 65535);
+	r[1] = 0xff;
+	CHECK("unsigned 16-bit high maps right", btv_hid_extras_decode(&x, 0, r, 2, &e) && e.axis[0] == 32767);
+	parse(s32, sizeof s32, &x);
+	memset(r, 0, sizeof r); r[3] = 0x80;
+	CHECK("signed 32-bit low maps left", btv_hid_extras_decode(&x, 0, r, 4, &e) && e.axis[0] == -32768);
+	r[0] = r[1] = r[2] = 0xff; r[3] = 0x7f;
+	CHECK("signed 32-bit high maps right without subtraction overflow",
+	      btv_hid_extras_decode(&x, 0, r, 4, &e) && e.axis[0] == 32767);
+	parse(u32, sizeof u32, &x);
+	memset(r, 0, sizeof r);
+	CHECK("unsigned 32-bit low maps left", btv_hid_extras_decode(&x, 0, r, 4, &e) && e.axis[0] == -32768);
+	memset(r, 0xff, sizeof r);
+	CHECK("unsigned 32-bit maximum maps right", btv_hid_extras_decode(&x, 0, r, 4, &e) && e.axis[0] == 32767);
+}
+
+static void long_and_invalid_items(void)
+{
+	uint8_t long255[3 + 255 + sizeof gamepad];
+	uint8_t cut[sizeof consumer_bits + 5];
+	uint8_t huge[sizeof gamepad + 8];
+	btv_hid_extras x;
+	btv_hid_extras_parser p;
+	size_t i;
+	memset(long255, 0x7f, sizeof long255);
+	long255[0] = 0xfe; long255[1] = 0xff; long255[2] = 0x42;
+	memcpy(long255 + 3 + 255, gamepad, sizeof gamepad);
+	btv_hid_extras_init(&x, &p);
+	for (i = 0; i < sizeof long255; ++i) btv_hid_extras_feed(&x, &p, long255 + i, 1);
+	CHECK("extras skip a 255-byte long item in pieces",
+	      btv_hid_extras_finish(&x, &p) && x.pad_used && x.axis[0].used);
+	memcpy(cut, consumer_bits, sizeof consumer_bits);
+	memcpy(cut + sizeof consumer_bits, (const uint8_t[]){0xfe,4,0x42,1,2}, 5);
+	btv_hid_extras_init(&x, &p);
+	btv_hid_extras_feed(&x, &p, cut, sizeof cut);
+	CHECK("extras reject truncated long items", !btv_hid_extras_finish(&x, &p));
+	memcpy(huge, gamepad, sizeof gamepad);
+	memcpy(huge + sizeof gamepad, (const uint8_t[]){0x76,0xff,0xff,0x96,0xff,0xff,0x81,1}, 8);
+	btv_hid_extras_init(&x, &p);
+	btv_hid_extras_feed(&x, &p, huge, sizeof huge);
+	CHECK("extras reject report bit-offset overflow", !btv_hid_extras_finish(&x, &p));
 }
 
 static void sdp(void)
@@ -236,6 +333,8 @@ int main(void)
 {
 	consumer();
 	pad();
+	axis_ranges();
+	long_and_invalid_items();
 	sdp();
 	return check_summary("hidx");
 }

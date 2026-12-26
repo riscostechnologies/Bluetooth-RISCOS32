@@ -179,6 +179,36 @@ static void odd_descriptors(void)
 	}
 	parse(&m, long_item, sizeof(long_item), 3);
 	CHECK("a long item is skipped", btv_hid_map_finish(&m) && m.fields_used == 1);
+	{
+		uint8_t long255[3 + 255 + sizeof boot_like];
+		uint8_t cut[sizeof boot_like + 5];
+		uint8_t huge[sizeof boot_like + 10];
+		btv_hid_map reference;
+		memset(long255, 0x7f, sizeof long255);
+		long255[0] = 0xfe; long255[1] = 0xff; long255[2] = 0x42;
+		memcpy(long255 + 3 + 255, boot_like, sizeof boot_like);
+		parse(&reference, boot_like, sizeof boot_like, 5);
+		parse(&m, long255, sizeof long255, 1);
+		CHECK("255-byte long item is skipped even when split byte by byte",
+		      btv_hid_map_finish(&m) && m.fields_used == reference.fields_used &&
+		      memcmp(m.fields, reference.fields, sizeof m.fields) == 0);
+		memcpy(cut, boot_like, sizeof boot_like);
+		memcpy(cut + sizeof boot_like, (const uint8_t[]){0xfe,4,0x42,1,2}, 5);
+		parse(&m, cut, sizeof cut, 7);
+		CHECK("truncated long item invalidates an otherwise usable map", !btv_hid_map_finish(&m));
+		memcpy(huge, boot_like, sizeof boot_like);
+		memcpy(huge + sizeof boot_like, (const uint8_t[]){0x76,0xff,0xff,0x96,0xff,0xff,0x81,1,0xc0,0xc0}, 10);
+		parse(&m, huge, sizeof huge, 7);
+		CHECK("report bit offsets cannot wrap", !btv_hid_map_finish(&m));
+	}
+	{
+		static const uint8_t zero_size[] = {
+			0x05,1,0x09,2,0xa1,1,0x09,0x30,0x15,0xff,
+			0x75,0,0x95,1,0x81,6,0xc0
+		};
+		parse(&m, zero_size, sizeof zero_size, 3);
+		CHECK("zero-bit axis does not create a usable pointer", !btv_hid_map_finish(&m));
+	}
 	btv_hid_map_init(&m);
 	CHECK("an empty map has nothing", !btv_hid_map_finish(&m));
 }

@@ -128,8 +128,10 @@ static int kept_descriptor(btc_core *core, btp_hid *h)
     btc_key *key = btc_key_find(core, core->links[h->link].address);
     if (key == 0 || key->le ||
         (key->gatt.valid != BTC_HID_CACHE_CLASSIC &&
-         !(key->gatt.valid == 2 &&
-           !btv_hid_map_legacy_needs_refresh(&key->gatt.map))) ||
+         !((key->gatt.valid == 2 || key->gatt.valid == 4) &&
+           (key->gatt.valid != 2 ||
+            !btv_hid_map_legacy_needs_refresh(&key->gatt.map)) &&
+           !btv_hid_extras_legacy_needs_refresh(&key->gatt.extras))) ||
         btv_hid_riscos_prefer_boot())
         return 0;
     h->map = key->gatt.map;
@@ -160,6 +162,8 @@ static void sdp_finished(btc_core *core, btp_hid *h, int ok)
         btv_hid_extras_feed(&h->extras, &xp, info.descriptor,
                             info.descriptor_bytes);
         extras_ok = btv_hid_extras_finish(&h->extras, &xp);
+        if (!map_ok) btv_hid_map_init(&h->map);
+        if (!extras_ok) memset(&h->extras, 0, sizeof h->extras);
         h->boot_capable = info.boot_known && info.boot_device;
         if (map_ok || extras_ok)
         {

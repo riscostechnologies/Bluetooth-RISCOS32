@@ -925,6 +925,21 @@ static void fast_reconnect(void)
 	      le()->state == BTP_LE_READY && pairing_requests == 0 && enc_starts == 1 &&
 	      blob_reads != 0 && k->gatt.valid == BTC_HID_CACHE_LE);
 
+	/* Version 3 could sign-extend a positive controller maximum. */
+	push_event(drop, 6);
+	pump(10);
+	k->gatt.valid = 3;
+	k->gatt.extras.pad_used = 1;
+	k->gatt.extras.axis[0].used = 1;
+	k->gatt.extras.axis[0].minimum = 0;
+	k->gatt.extras.axis[0].maximum = -1;
+	enc_starts = pairing_requests = blob_reads = 0;
+	(void)btc_connect(&core, PEER, 1, PEER_TYPE, BTC_PROFILE_LE_HID);
+	drive(2500);
+	CHECK("an older invalid controller range is rediscovered without re-pairing",
+	      le()->state == BTP_LE_READY && pairing_requests == 0 && enc_starts == 1 &&
+	      blob_reads != 0 && k->gatt.valid == BTC_HID_CACHE_LE);
+
 	/* The device has changed its services: the kept handles are refused,
 	 * so they are dropped and the device is discovered afresh. */
 	push_event(drop, 6);

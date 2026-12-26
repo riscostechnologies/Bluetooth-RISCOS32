@@ -14,6 +14,7 @@ run a2dp "-x c $T/a2dp.c" bt_core bt_reconnect bt_l2cap bt_a2dp avrcp bt_profile
 run checks "-x c $T/checks.c" bt_core bt_reconnect hci_bootstrap hci_stream hci_frame hci_version
 run le "-x c $T/le.c" le_crypto p256
 run hidmap "-x c $T/hidmap.c" hid_report hid_input
+run hidx "-x c $T/hidx.c" bt_sdpc hid_sdp hid_extras hid_pad sdp_data
 run hid "-x c $T/hid.c" hid_input
 run pure "$(for f in $T/pure.c $T/test_*.c; do printf -- '-x c %s ' $f; done)" hci_inquiry hci_pairing hci_security hci_frame l2cap_signal l2cap_channel l2cap_dispatch acl_transmit acl_receive acl_link sdp_query sdp_record sdp_data sdp_session
 run sbc "-x c $T/sbc.c" sbc_encoder

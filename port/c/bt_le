@@ -945,8 +945,10 @@ void btp_le_secured(btc_core *core, uint8_t link)
         if (count != 0) *count = 0;
         int usable_cache = key != 0 &&
             (key->gatt.valid == BTC_HID_CACHE_LE ||
-             (key->gatt.valid == 1 &&
-              !btv_hid_map_legacy_needs_refresh(&key->gatt.map)));
+             ((key->gatt.valid == 1 || key->gatt.valid == 3) &&
+              (key->gatt.valid != 1 ||
+               !btv_hid_map_legacy_needs_refresh(&key->gatt.map)) &&
+              !btv_hid_extras_legacy_needs_refresh(&key->gatt.extras)));
         btc_note("link encrypted with the stored key", usable_cache);
         if (usable_cache)
             use_cache(core, l, key);
@@ -1055,6 +1057,8 @@ static void finish_discovery(btc_core *core, btp_le *l)
     uint16_t out = 0;
     int map_ok = btv_hid_map_finish(&l->map);
     int extras_ok = btv_hid_extras_finish(&l->extras, &l->xparser);
+    if (!map_ok) btv_hid_map_init(&l->map);
+    if (!extras_ok) memset(&l->extras, 0, sizeof l->extras);
     if (map_ok || extras_ok)
     {
         for (i = 0; i < l->char_count; ++i)

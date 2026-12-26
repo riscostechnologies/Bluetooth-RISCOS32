@@ -42,6 +42,7 @@
 #define USAGE_Y 0x31
 #define USAGE_WHEEL 0x38
 #define USAGE_AC_PAN 0x238
+#define LONG_TAG_PENDING 0xffu
 
 void btv_hid_map_init(btv_hid_map *m)
 {
@@ -153,6 +154,12 @@ static void input_item(btv_hid_map *m, uint32_t flags)
         m->overflow = 1;
         return;
     }
+    if (size == 0 || count == 0) return;
+    if ((uint32_t)size * count > 65535u - *bits)
+    {
+        m->error = 1;
+        return;
+    }
     base = *bits;
     *bits = (uint16_t)(base + size * count);
     if (flags & 1u) return;                 /* constant: padding */
@@ -255,7 +262,7 @@ static void process_item(btv_hid_map *m, uint8_t prefix, const uint8_t *data,
         {
         case GLOBAL_PAGE: m->g.page = (uint16_t)value_of(data, size, 0); break;
         case GLOBAL_MIN: m->g.minimum = value_of(data, size, 1); break;
-        case GLOBAL_MAX: m->g.maximum = value_of(data, size, 1); break;
+        case GLOBAL_MAX: m->g.maximum = value_of(data, size, m->g.minimum < 0); break;
         case GLOBAL_SIZE: m->g.size = (uint16_t)value_of(data, size, 0); break;
         case GLOBAL_ID: m->g.report_id = (uint8_t)value_of(data, size, 0); break;
         case GLOBAL_COUNT: m->g.count = (uint16_t)value_of(data, size, 0); break;
@@ -296,6 +303,11 @@ void btv_hid_map_feed(btv_hid_map *m, const uint8_t *data, size_t bytes)
     for (i = 0; i < bytes; ++i)
     {
         uint8_t b = data[i];
+        if (m->item_have == 0 && m->item_need == LONG_TAG_PENDING)
+        {
+            m->item_need = 0;               /* the long item's tag */
+            continue;
+        }
         if (m->skip > 0)
         {
             --m->skip;
@@ -319,8 +331,9 @@ void btv_hid_map_feed(btv_hid_map *m, const uint8_t *data, size_t bytes)
             m->item[m->item_have++] = b;
         if (m->item[0] == 0xfe && m->item_have == 2)
         {
-            m->skip = (uint8_t)(m->item[1] + 1u);   /* tag + data */
+            m->skip = m->item[1];
             m->item_have = 0;
+            m->item_need = LONG_TAG_PENDING;
             continue;
         }
         if (m->item_have >= m->item_need)
@@ -333,7 +346,8 @@ void btv_hid_map_feed(btv_hid_map *m, const uint8_t *data, size_t bytes)
 
 int btv_hid_map_finish(btv_hid_map *m)
 {
-    if (m->item_have != 0) m->error = 1;     /* ended inside an item */
+    if (m->item_have != 0 || m->skip != 0 || m->item_need == LONG_TAG_PENDING)
+        m->error = 1;                       /* ended inside an item */
     return (m->has_pointer || m->has_keyboard) && !m->error;
 }
 
@@ -371,6 +385,7 @@ static uint32_t get_bits(const uint8_t *report, size_t bytes, uint32_t offset,
 static int32_t signed_bits(const uint8_t *report, size_t bytes,
                            const btv_hid_field *f)
 {
+    if (f->size == 0 || f->size > 32) return 0;
     uint32_t v = get_bits(report, bytes, f->offset, f->size);
     if (f->is_signed && f->size < 32 && (v & (1u << (f->size - 1u))) != 0)
         v |= ~0u << f->size;

@@ -60,7 +60,8 @@ typedef struct btv_hid_extras
 /* Where the parser is between octets (not kept). */
 typedef struct btv_hid_extras_parser
 {
-    uint8_t item_have, item_need, skip, item[5];
+    uint8_t item_have, item_need, error, item[5];
+    uint16_t skip;
     uint16_t application;
     uint8_t depth, usage_count, have_range, collection_depth;
     uint8_t ids, id_slots;
@@ -80,6 +81,8 @@ void btv_hid_extras_feed(btv_hid_extras *x, btv_hid_extras_parser *p,
                          const uint8_t *data, size_t bytes);
 /* 1 when the descriptor has consumer keys or a game controller. */
 int btv_hid_extras_finish(btv_hid_extras *x, btv_hid_extras_parser *p);
+/* Older caches may contain sign-extended unsigned axis maxima. */
+int btv_hid_extras_legacy_needs_refresh(const btv_hid_extras *x);
 /* 1 when input report `id` carries any of it. */
 int btv_hid_extras_wants(const btv_hid_extras *x, uint8_t id);
 

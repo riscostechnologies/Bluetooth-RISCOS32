@@ -992,6 +992,21 @@ static void hid_outgoing(void)
 	pump(5);
 	CHECK("released, then Mute: one mute press", btp_key_take_mutes(&core) == 1);
 	{
+		static const uint8_t split_media[] = {
+			0x05,0x0c,0x09,1,0xa1,1,0x85,3,0x15,0,0x25,1,0x75,1,0x95,1,
+			0x09,0xe9,0x81,2,0x95,3,0x81,1,0x95,1,0x09,0xe2,0x81,2,0xc0
+		};
+		static const uint8_t buttons[] = { 0xa1, 3, 0x11 };
+		btv_hid_extras_parser parser;
+		btv_hid_extras_init(&h->extras, &parser);
+		btv_hid_extras_feed(&h->extras, &parser, split_media, sizeof split_media);
+		memset(h->last_consumer, 0, sizeof h->last_consumer);
+		hid_report_from_device(buttons, sizeof buttons);
+		pump(5);
+		CHECK("separate media-key groups both reach the desktop",
+		      btp_key_take_steps(&core) == 1 && btp_key_take_mutes(&core) == 1);
+	}
+	{
 		static const uint8_t bitmap_map[] = {
 			0x05,1,0x09,6,0xa1,1,0x85,3,0x05,7,0x19,4,0x29,11,
 			0x15,0,0x25,1,0x75,1,0x95,8,0x81,2,0xc0
@@ -1005,6 +1020,21 @@ static void hid_outgoing(void)
 		CHECK("classic report carries all eight keys to the desktop path",
 		      last_key_bits[0] == 0xf0 && last_key_bits[1] == 0x0f);
 	}
+
+	printf("classic HID: a truncated descriptor falls back to boot protocol\n");
+	hid_reset(BTC_DEV_HID | BTC_DEV_KEYBOARD);
+	kbd_desc_build();
+	memcpy(kbd_desc + kbd_desc_bytes, (const uint8_t[]){0xfe,4,0x42,1,2}, 5);
+	kbd_desc_bytes += 5;
+	record_boot_device = 1;
+	build_record_for(kbd_desc, kbd_desc_bytes);
+	CHECK("a connection with a truncated descriptor is started",
+	      btc_connect(&core, PEER, 0, 0, BTC_PROFILE_HID));
+	h = &core.profiles->hid[0];
+	for (i = 0; i < 300 && h->state != BTP_HID_READY; i++) pump(1);
+	CHECK("the incomplete layout is cleared and boot protocol selected",
+	      h->state == BTP_HID_READY && !h->report_mode && protocol_byte == 0x70 &&
+	      h->map.fields_used == 0 && h->extras.consumer_used == 0);
 
 	printf("classic HID: a descriptor that does not arrive means boot protocol\n");
 	hid_reset(BTC_DEV_HID | BTC_DEV_KEYBOARD);
@@ -1173,6 +1203,22 @@ static void hid_incoming(void)
 	h = &core.profiles->hid[0];
 	for (i = 0; i < 300 && h->state != BTP_HID_READY; i++) pump(1);
 	CHECK("the old cached map is rediscovered and replaced",
+	      h->state == BTP_HID_READY && !h->from_cache && sdp_requests >= 3 &&
+	      btc_key_find(&core, PEER)->gatt.valid == BTC_HID_CACHE_CLASSIC &&
+	      memcmp(btc_key_find(&core, PEER)->key, kept.key, sizeof kept.key) == 0);
+
+	printf("classic HID: an older controller with a misread range is refreshed\n");
+	hid_reset(BTC_DEV_HID | BTC_DEV_KEYBOARD);
+	*btc_key_find(&core, PEER) = kept;
+	btc_key_find(&core, PEER)->gatt.valid = 4;
+	btc_key_find(&core, PEER)->gatt.extras.pad_used = 1;
+	btc_key_find(&core, PEER)->gatt.extras.axis[0].used = 1;
+	btc_key_find(&core, PEER)->gatt.extras.axis[0].minimum = 0;
+	btc_key_find(&core, PEER)->gatt.extras.axis[0].maximum = -1;
+	wake_and_connect();
+	h = &core.profiles->hid[0];
+	for (i = 0; i < 300 && h->state != BTP_HID_READY; i++) pump(1);
+	CHECK("an older bad range is rediscovered without losing the key",
 	      h->state == BTP_HID_READY && !h->from_cache && sdp_requests >= 3 &&
 	      btc_key_find(&core, PEER)->gatt.valid == BTC_HID_CACHE_CLASSIC &&
 	      memcmp(btc_key_find(&core, PEER)->key, kept.key, sizeof kept.key) == 0);
