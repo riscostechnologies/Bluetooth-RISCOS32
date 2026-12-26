@@ -1,5 +1,13 @@
 # BluetoothVoice changes
 
+## Development build 1.30 (26 Dec 2026)
+
+* Incomplete consumer-control and game-controller groups no longer invent
+  releases or zero-valued axes. A complete group in the same report can still
+  update, and recognised short classic reports do not fall back to boot mode.
+* Host tests cover classic and Low Energy paths, including held keys and
+  controller directions. Physical-device testing is still needed.
+
 ## Development build 1.29 (26 Dec 2026)
 
 * If a USB radio opens but fails while starting, the next start prefers an

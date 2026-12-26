@@ -44,7 +44,7 @@ static const uint8_t OURS[6] = { 0x06, 0x05, 0x04, 0x03, 0x02, 0x01 };
 
 /* ------------------------------------------------ the RISC OS side */
 
-static unsigned int consumer_presses, pad_deliveries, pad_detaches;
+static unsigned int consumer_presses, consumer_deliveries, pad_deliveries, pad_detaches;
 static btv_hid_extra_event last_extra;
 void btp_hid_extras_deliver(btc_core *core, uint8_t link, const btv_hid_extra_event *e,
                             btv_hid_pad *pad, uint8_t *attached, uint16_t last[BTV_XCONSUMER_MAX])
@@ -53,6 +53,7 @@ void btp_hid_extras_deliver(btc_core *core, uint8_t link, const btv_hid_extra_ev
 
 	(void)core; (void)link; (void)pad;
 	if (e->consumer) {
+		consumer_deliveries++;
 		last_extra = *e;
 		for (i = 0; i < e->consumer_count; i++)
 			if (last[0] != e->consumer_usage[i]) { consumer_presses++; last[0] = e->consumer_usage[i]; }
@@ -677,7 +678,7 @@ static void reset_world(void)
 	blob_reads = cccd_writes = protocol_writes = 0;
 	fail_map_read = 0;
 	cur_map = mouse_map; cur_map_len = sizeof mouse_map;
-	consumer_presses = pad_deliveries = pad_detaches = 0;
+	consumer_presses = consumer_deliveries = pad_deliveries = pad_detaches = 0;
 	bas_present = 0; bas_level = 77;
 	mouse_attached = mouse_events = kb_attached = kb_reports = 0;
 	key_known = 0; expected_ltk = NULL; link_up = 0; tamper = 0;
@@ -1094,6 +1095,13 @@ static void extras_over_le(void)
 	notify(H_MOUSE_IN, vol_up, sizeof vol_up);
 	pump(6);
 	CHECK("Volume Increment is delivered as a consumer press", consumer_presses == 1);
+	{
+		static const uint8_t incomplete[]={0};
+		notify(H_MOUSE_IN,incomplete,sizeof incomplete); pump(6);
+		notify(H_MOUSE_IN,vol_up,sizeof vol_up); pump(6);
+		CHECK("short Low Energy consumer report preserves the held key",
+		      consumer_presses==1 && consumer_deliveries==2);
+	}
 	k = btc_key_find(&core, PEER);
 	CHECK("the layout is kept with the bond", k != NULL && k->gatt.valid &&
 	      k->gatt.extras.consumer_used == 1);
@@ -1127,6 +1135,12 @@ static void extras_over_le(void)
 	CHECK("a report: stick right, hat right, buttons 1 and 3",
 	      pad_deliveries == 1 && last_extra.axis[0] == 32767 && last_extra.hat == 3 &&
 	      last_extra.pad_buttons == 5);
+	{
+		static const uint8_t incomplete[]={0};
+		notify(H_MOUSE_IN,incomplete,sizeof incomplete); pump(6);
+		CHECK("short Low Energy gamepad report leaves its previous event alone",
+		      pad_deliveries==1 && last_extra.axis[0]==32767 && last_extra.pad_buttons==5);
+	}
 	CHECK("no pointer movement came of it", mouse_events == events);
 
 	/* The device comes back: the layout is in the bond, not read again. */

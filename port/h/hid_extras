@@ -99,6 +99,9 @@ typedef struct btv_hid_extra_event
                                       and right, 3 right ... 8 up and left */
 } btv_hid_extra_event;
 
+/* Returns 1 for a known report ID, even if it is incomplete. Incomplete
+ * consumer or game-controller groups are marked absent, independently, so
+ * the caller preserves their previous state instead of inventing releases. */
 int btv_hid_extras_decode(const btv_hid_extras *x, uint8_t id,
                           const uint8_t *report, size_t bytes,
                           btv_hid_extra_event *e);

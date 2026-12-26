@@ -1,7 +1,7 @@
 # Bluetooth for RISC OS (32-bit)
 
 A Bluetooth host stack for 32-bit RISC OS 5 that works through a USB
-Bluetooth adapter or supported built-in radios. Version 1.29 (development).
+Bluetooth adapter or supported built-in radios. Version 1.30 (development).
 
 - **Audio:** plays the computer's sound through Bluetooth speakers and
   headphones (A2DP, SBC).
@@ -136,6 +136,11 @@ Short keyboard reports leave incomplete key or modifier groups unchanged;
 complete groups can still update. Partially received pointer axes produce no
 movement. These behaviors have host simulations for classic and Low Energy
 input and have not yet been verified on physical hardware.
+
+Short consumer-control and game-controller reports similarly leave the
+incomplete group unchanged, avoiding false key releases or stick movement.
+Complete groups sharing a report can still update. Classic and Low Energy
+host simulations cover this; physical-device testing is pending.
 
 Consumer-control bitmaps can describe up to 16 controls across two stored
 layouts, including volume and mute controls after the eighth bit. Up to four

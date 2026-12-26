@@ -377,16 +377,51 @@ static int16_t normalise_unsigned(uint32_t v, uint32_t lo, uint32_t hi)
     return (int16_t)((int32_t)n - 32768);
 }
 
+/* A missing bit is not a released key or a zero-valued axis. */
+static int bits_available(uint32_t offset, uint32_t count, size_t bytes)
+{
+    return count != 0 && (offset + count + 7u) / 8u <= bytes;
+}
+
 int btv_hid_extras_decode(const btv_hid_extras *x, uint8_t id,
                           const uint8_t *report, size_t bytes,
                           btv_hid_extra_event *e)
 {
     unsigned int i, k;
+    int known = 0, consumer_complete = 1, pad_complete = 1;
+    if (e == NULL) return 0;
     memset(e, 0, sizeof *e);
+    if (x == NULL || (bytes != 0 && report == NULL) || x->consumer_used > 2)
+        return 0;
     for (i = 0; i < x->consumer_used; ++i)
     {
         const btv_x_consumer *c = &x->consumer[i];
+        uint32_t bits;
         if (c->kind == BTV_XC_NONE || c->id != id) continue;
+        known = 1;
+        if (c->kind == BTV_XC_ARRAY && c->count <= BTV_XCONSUMER_MAX &&
+            c->size > 0 && c->size <= 16)
+            bits = (uint32_t)c->count * c->size;
+        else if (c->kind == BTV_XC_BITS && c->count <= BTV_XCONSUMER_BITS && c->size == 1)
+            bits = c->count;
+        else { consumer_complete = 0; continue; }
+        if (!bits_available(c->offset, bits, bytes)) consumer_complete = 0;
+    }
+    if (x->pad_used && x->pad_id == id)
+    {
+        known = 1;
+        if (x->pad_buttons > 32 || (x->pad_buttons &&
+            !bits_available(x->pad_button_offset, x->pad_buttons, bytes))) pad_complete = 0;
+        for (i = 0; i < BTV_XAXES; ++i)
+            if (x->axis[i].used && (x->axis[i].size == 0 || x->axis[i].size > 32 ||
+                !bits_available(x->axis[i].offset, x->axis[i].size, bytes))) pad_complete = 0;
+        if (x->hat.used && (x->hat.size == 0 || x->hat.size > 32 ||
+            !bits_available(x->hat.offset, x->hat.size, bytes))) pad_complete = 0;
+    }
+    for (i = 0; i < x->consumer_used; ++i)
+    {
+        const btv_x_consumer *c = &x->consumer[i];
+        if (!consumer_complete || c->kind == BTV_XC_NONE || c->id != id) continue;
         e->consumer = 1;
         if (c->kind == BTV_XC_ARRAY)
         {
@@ -406,7 +441,7 @@ int btv_hid_extras_decode(const btv_hid_extras *x, uint8_t id,
                     e->consumer_usage[e->consumer_count++] = c->usage[k];
         }
     }
-    if (x->pad_used && x->pad_id == id)
+    if (x->pad_used && x->pad_id == id && pad_complete)
     {
         e->pad = 1;
         for (k = 0; k < x->pad_buttons; ++k)
@@ -436,5 +471,5 @@ int btv_hid_extras_decode(const btv_hid_extras *x, uint8_t id,
             }
         }
     }
-    return e->consumer || e->pad;
+    return known;
 }

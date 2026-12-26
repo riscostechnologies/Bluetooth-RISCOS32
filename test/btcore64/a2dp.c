@@ -1017,6 +1017,7 @@ static void hid_outgoing(void)
 	/* A keyboard with consumer keys; report 1 keyboard, 2 consumer. */
 	static const uint8_t kbd_report[] = { 0xa1, 0x01, 0x02, 0x00, 0x04, 0, 0, 0, 0, 0 };
 	static const uint8_t vol_up[] = { 0xa1, 0x02, 0xe9, 0x00 };
+	static const uint8_t short_consumer[] = { 0xa1, 0x02, 0x00 };
 	static const uint8_t none[] = { 0xa1, 0x02, 0x00, 0x00 };
 	static const uint8_t mute[] = { 0xa1, 0x02, 0xe2, 0x00 };
 	/* A boot keyboard report (id 1) and a game pad report (id 1). */
@@ -1053,6 +1054,14 @@ static void hid_outgoing(void)
 	pump(5);
 	CHECK("the same report again is the key still held: no second step",
 	      btp_key_take_steps(&core) == 0);
+	{
+		unsigned int unmatched=h->unmatched, fallback=h->fallbacks;
+		hid_report_from_device(short_consumer,sizeof short_consumer); pump(5);
+		hid_report_from_device(vol_up,sizeof vol_up); pump(5);
+		CHECK("short classic consumer report preserves the held key without boot fallback",
+		      btp_key_take_steps(&core)==0 && h->last_consumer[0]==0xe9 &&
+		      h->unmatched==unmatched && h->fallbacks==fallback);
+	}
 	hid_report_from_device(none, sizeof none);
 	hid_report_from_device(mute, sizeof mute);
 	pump(5);
@@ -1157,6 +1166,14 @@ static void hid_outgoing(void)
 	CHECK("a report: stick right, hat right, buttons 1 and 3, sent to RISC OS as one event",
 	      pad_events == 1 && last_pad.pad && last_pad.axis[0] == 32767 &&
 	      last_pad.hat == 3 && last_pad.pad_buttons == 5);
+	{
+		static const uint8_t short_pad[]={0xa1,1,0};
+		unsigned int unmatched=h->unmatched;
+		hid_report_from_device(short_pad,sizeof short_pad); pump(5);
+		CHECK("short classic gamepad report leaves its previous event alone",
+		      pad_events==1 && last_pad.axis[0]==32767 && last_pad.pad_buttons==5 &&
+		      h->unmatched==unmatched);
+	}
 	CHECK("it counted as a keyboard being present (for KeyV)", kb_attach == 1);
 	btc_disconnect(&core, PEER);
 	pump(10);

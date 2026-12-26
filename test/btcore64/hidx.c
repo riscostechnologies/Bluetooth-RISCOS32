@@ -74,6 +74,10 @@ static void consumer(void)
 	CHECK("a report with Volume Increment (0xE9)",
 	      btv_hid_extras_decode(&x, 2, r_array, sizeof r_array, &e) &&
 	      e.consumer && e.consumer_count == 1 && e.consumer_usage[0] == 0xe9);
+	CHECK("an incomplete consumer array is known but does not release keys",
+	      btv_hid_extras_decode(&x, 2, r_array, 1, &e) && !e.consumer && !e.pad);
+	CHECK("an empty known report is handled without reading a null payload",
+	      btv_hid_extras_decode(&x, 2, NULL, 0, &e) && !e.consumer && !e.pad);
 	CHECK("a report with no key down has none",
 	      btv_hid_extras_decode(&x, 2, (const uint8_t *)"\0\0", 2, &e) &&
 	      e.consumer_count == 0);
@@ -100,6 +104,8 @@ static void consumer(void)
 	      btv_hid_extras_decode(&x, 2, wide_report, sizeof wide_report, &e) &&
 	      e.consumer_count == 3 && e.consumer_usage[0] == 0xcd &&
 	      e.consumer_usage[1] == 0xe9 && e.consumer_usage[2] == 0xe2);
+	CHECK("a truncated multi-layout consumer bitmap preserves the group",
+	      btv_hid_extras_decode(&x, 2, wide_report, 1, &e) && !e.consumer);
 	parse(wide_adjacent, sizeof wide_adjacent, &x);
 	CHECK("a long adjacent item fills the first slot then continues in the second",
 	      x.consumer_used == 2 && x.consumer[0].count == 8 &&
@@ -137,6 +143,14 @@ static void pad(void)
 	CHECK("report 1 is wanted", btv_hid_extras_wants(&x, 1));
 	CHECK("a report decodes", btv_hid_extras_decode(&x, 1, report, sizeof report, &e) &&
 	      e.pad);
+	{
+		size_t length;
+		int safe=1;
+		for (length=0;length<sizeof report;++length)
+			if (!btv_hid_extras_decode(&x,1,report,length,&e) || e.pad) safe=0;
+		CHECK("every truncated game-controller report preserves the whole state",safe);
+		(void)btv_hid_extras_decode(&x,1,report,sizeof report,&e);
+	}
 	CHECK("X full right, Y centred", e.axis[0] == 32767 && e.axis[1] > -2 && e.axis[1] < 2);
 	CHECK("the hat is right (3)", e.hat == 3);
 	CHECK("buttons 1 and 3", e.pad_buttons == 5);
@@ -155,6 +169,10 @@ static void pad(void)
 	      log.n == 3 && log.log[0] == BTV_KEY_CursorRight && log.log[1] == BTV_KEY_Return &&
 	      log.log[2] == BTV_KEY_Space);
 	log.n = 0;
+	(void)btv_hid_extras_decode(&x, 1, report, 1, &e);
+	btv_hid_pad_event(&p, &e, &sink);
+	CHECK("a short report emits no phantom key transitions", log.n == 0 && p.held != 0);
+	(void)btv_hid_extras_decode(&x, 1, report, sizeof report, &e);
 	btv_hid_pad_event(&p, &e, &sink);
 	CHECK("the same report again: nothing new", log.n == 0);
 	(void)btv_hid_extras_decode(&x, 1, centred, sizeof centred, &e);
@@ -186,6 +204,26 @@ static void pad(void)
 		btv_hid_pad_release_all(&p, &sink);
 		CHECK("release_all lets everything go", log.log[log.n - 1] == -BTV_KEY_CursorDown - 1);
 	}
+}
+
+static void mixed_short_reports(void)
+{
+	btv_hid_extras x;
+	btv_hid_extra_event e;
+	uint8_t report[]={0xe9,0xff};
+	memset(&x,0,sizeof x);
+	x.consumer_used=1; x.consumer[0].id=4; x.consumer[0].kind=BTV_XC_ARRAY;
+	x.consumer[0].size=8; x.consumer[0].count=1; x.consumer[0].offset=0;
+	x.pad_used=1; x.pad_id=4; x.axis[0].used=1; x.axis[0].size=8;
+	x.axis[0].minimum=0; x.axis[0].maximum=255; x.axis[0].offset=8;
+	CHECK("a complete consumer group survives an incomplete pad group",
+	      btv_hid_extras_decode(&x,4,report,1,&e) && e.consumer &&
+	      e.consumer_count==1 && e.consumer_usage[0]==0xe9 && !e.pad);
+	x.consumer[0].offset=8; x.axis[0].offset=0;
+	CHECK("a complete pad group survives an incomplete consumer group",
+	      btv_hid_extras_decode(&x,4,report,1,&e) && !e.consumer && e.pad);
+	CHECK("null data with nonzero length is rejected",
+	      !btv_hid_extras_decode(&x,4,NULL,1,&e));
 }
 
 static void axis_ranges(void)
@@ -355,6 +393,7 @@ int main(void)
 {
 	consumer();
 	pad();
+	mixed_short_reports();
 	axis_ranges();
 	long_and_invalid_items();
 	sdp();
