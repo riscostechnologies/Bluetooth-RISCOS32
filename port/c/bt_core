@@ -2898,6 +2898,7 @@ static void stop_pump(btc_core *core)
     result = btv_host_bridge_close(&ignored);
     if (result == BTV_HOST_BRIDGE_PENDING) return;
     intel_release(core);
+    if (btc_vendor_release != NULL) btc_vendor_release();
     core->intel_active = core->intel_output_kind = 0;
     memset(core->event_ticket, 0, sizeof(core->event_ticket));
     core->event_head = core->event_count = 0;

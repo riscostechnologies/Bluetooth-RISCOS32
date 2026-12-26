@@ -213,7 +213,7 @@ static const uint8_t *make_vendor_patch(uint8_t hci_version,
     /* "rtl8761bu_fw" -> "rtl8761bu_config" (optional). */
     snprintf(config_leaf, sizeof(config_leaf), "%.*s_config",
              (int)(strlen(leaf) - 3), leaf);
-    cfg = read_firmware(config_leaf, &cfg_bytes);
+    if (format != 3) cfg = read_firmware(config_leaf, &cfg_bytes);
     if (required_config && (cfg == NULL || cfg_bytes == 0))
     {
         btv_host_bridge_note("vendor patch:", "required controller config is missing");
@@ -229,7 +229,9 @@ static const uint8_t *make_vendor_patch(uint8_t hci_version,
         return NULL;
     }
     vendor_patch = malloc(fw_bytes + cfg_bytes + 4u);
-    result = vendor_patch == NULL ? -9 : format == 2 ?
+    result = vendor_patch == NULL ? -9 : format == 3 ?
+             btv_rtl_build_patch_simple(fw, fw_bytes, vendor_patch,
+                                        fw_bytes + cfg_bytes + 4u, &patch_bytes) : format == 2 ?
              btv_rtl_build_patch_v2(fw, fw_bytes, cfg, cfg_bytes, rom_version,
                                     project, security_id, vendor_patch,
                                     fw_bytes + cfg_bytes + 4u, &patch_bytes) :

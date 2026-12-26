@@ -68,6 +68,7 @@ static const rtl_device *rtl_find(uint8_t hci_version, uint16_t hci_revision,
 {
     /* Zero HCI version means the controller identity uses the other fields. */
     static const rtl_device devices[] = {
+        { 0x1200u, 0x000bu, 0x06,  0, 0, 3, "rtl8723a_fw" },
         { 0x8761u, 0x000bu, 0,    14, 0, 1, "rtl8761bu_fw" },
         { 0x8761u, 0x000eu, 0,    51, 0, 1, "rtl8761cu_fw" },
         { 0x8761u, 0x000au, 0x06,  3, 0, 1, "rtl8761a_fw" },
@@ -81,7 +82,8 @@ static const rtl_device *rtl_find(uint8_t hci_version, uint16_t hci_revision,
         { 0x8852u, 0x000au, 0x0b, 18, 0, 2, "rtl8852au_fw" },
         { 0x8852u, 0x000bu, 0x0b, 20, 0, 2, "rtl8852bu_fw" },
         { 0x8852u, 0x000cu, 0x0c, 25, 0, 2, "rtl8852cu_fw" },
-        { 0x8852u, 0x0087u, 0x0c, 47, 0, 2, "rtl8852btu_fw" }
+        { 0x8852u, 0x0087u, 0x0c, 47, 0, 2, "rtl8852btu_fw" },
+        { 0x8922u, 0x000au, 0x0c, 44, 0, 2, "rtl8922au_fw" }
     };
     unsigned int i;
     for (i = 0; i < sizeof(devices) / sizeof(devices[0]); ++i)
@@ -111,6 +113,30 @@ int btv_rtl_firmware_format(uint8_t hci_version, uint16_t hci_revision,
 {
     const rtl_device *device = rtl_find(hci_version, hci_revision, lmp_subversion);
     return device == NULL ? 0 : device->format;
+}
+
+/* RTL8723A is a raw, headerless image. Accept only the exact distributed
+ * upstream image: length and CRC prevent accidentally sending a truncated or
+ * unrelated file to the controller. This is an integrity check, not a
+ * cryptographic authenticity check. */
+int btv_rtl_build_patch_simple(const uint8_t *fw, size_t fw_bytes,
+                               uint8_t *out, size_t out_bytes, size_t *patch_bytes)
+{
+    uint32_t crc = 0xffffffffu;
+    size_t i;
+    unsigned int bit;
+    if (fw == NULL || out == NULL || patch_bytes == NULL ||
+        fw_bytes != 24548u || out_bytes < fw_bytes) return -1;
+    for (i = 0; i < fw_bytes; ++i)
+    {
+        crc ^= fw[i];
+        for (bit = 0; bit < 8; ++bit)
+            crc = (crc >> 1) ^ (0xedb88320u & (0u - (crc & 1u)));
+    }
+    if ((crc ^ 0xffffffffu) != 0x3894501bu) return -2;
+    memcpy(out, fw, fw_bytes);
+    *patch_bytes = fw_bytes;
+    return 0;
 }
 
 int btv_rtl_build_patch(const uint8_t *fw, size_t fw_bytes,

@@ -67,9 +67,9 @@ folder. It is not covered by this project's `LICENSE`.
 ## Realtek Bluetooth firmware (Realtek redistribution licence)
 
 The firmware and config files named `rtl8761bu_*`, `rtl8761cu_*`, `rtl8761a_*`,
-`rtl8723b_*`, `rtl8723d_*`, `rtl8821a_*`, `rtl8821c_*`, `rtl8822b_*`,
-`rtl8822cu_*`, `rtl8851bu_*`, `rtl8852au_*`, `rtl8852bu_*`, `rtl8852cu_*`
-and `rtl8852btu_*`
+`rtl8723a_fw`, `rtl8723b_*`, `rtl8723d_*`, `rtl8821a_*`, `rtl8821c_*`,
+`rtl8822b_*`, `rtl8822cu_*`, `rtl8851bu_*`, `rtl8852au_*`, `rtl8852bu_*`,
+`rtl8852cu_*`, `rtl8852btu_*` and `rtl8922au_*`
 under `desktop/firmware/` are unmodified Realtek patch files from the
 linux-firmware repository (`rtl_bt/`). Config aliases are included as
 copies of their original target files. Copyright (c) 2010 Realtek

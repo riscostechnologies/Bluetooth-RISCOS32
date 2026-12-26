@@ -926,8 +926,14 @@ static int vendor_event(btv_hci_bootstrap *boot, const uint8_t *packet,
         boot->hci_revision = read16(packet + 7);
         boot->manufacturer = read16(packet + 10);
         boot->lmp_subversion = read16(packet + 12);
-        boot->vendor = boot->manufacturer == 0x005du ? BTV_VENDOR_ROM
-                                                      : BTV_VENDOR_NONE;
+        if (boot->manufacturer != 0x005du)
+            boot->vendor = BTV_VENDOR_NONE;
+        else if (boot->vendor_hci_version == 0x06u && boot->hci_revision == 0x000bu &&
+                 boot->lmp_subversion == 0x1200u)
+            /* RTL8723A uses a raw image and has no ROM-version query. */
+            boot->vendor = BTV_VENDOR_NEED_PATCH;
+        else
+            boot->vendor = BTV_VENDOR_ROM;
         return 1;
     case BTV_VENDOR_ROM:
         /* Older parts have no ROM version: zero, as Linux takes it. */

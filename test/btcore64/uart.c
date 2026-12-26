@@ -200,6 +200,56 @@ static void realtek_fragments(size_t patch_size, uint32_t delay)
     free(patch);
 }
 
+static void realtek_8723a_checks(void)
+{
+    static const uint8_t version[]={0x0e,12,1,1,0x10,0,6,0x0b,0,6,0x5d,0,0,0x12};
+    btv_hci_bootstrap boot; uint8_t command[260], project=99, rom=99, hci=0;
+    uint16_t revision=0, subversion=0; int required=-1;
+    uint8_t *fw, *out, *wrong; size_t fw_bytes=0, patch_bytes=12345;
+    const char *name=btv_rtl_firmware_name(6,0x000b,0x1200,&project,&required);
+    CHECK("RTL8723A exact identity selects raw firmware", name &&
+          strcmp(name,"rtl8723a_fw")==0 && btv_rtl_firmware_format(6,0x000b,0x1200)==3 &&
+          project==0 && !required);
+    CHECK("RTL8723A wrong HCI version or revision is rejected",
+          !btv_rtl_firmware_name(7,0x000b,0x1200,&project,&required) &&
+          !btv_rtl_firmware_name(6,0x000c,0x1200,&project,&required));
+    fw=read_fixture("rtl8723a_fw",&fw_bytes);
+    CHECK("RTL8723A raw image is supplied",fw && fw_bytes==24548u);
+    if (!fw) return;
+    out=malloc(fw_bytes); wrong=calloc(1,fw_bytes);
+    CHECK("RTL8723A image buffers allocated",out && wrong);
+    if (!out || !wrong) {free(wrong);free(out);free(fw);return;}
+    memset(out,0x5a,fw_bytes);
+    CHECK("truncated raw image rejected without publishing",
+          btv_rtl_build_patch_simple(fw,fw_bytes-1,out,fw_bytes,&patch_bytes)<0 &&
+          patch_bytes==12345 && out[0]==0x5a);
+    CHECK("unrelated raw image rejected without publishing",
+          btv_rtl_build_patch_simple(wrong,fw_bytes,out,fw_bytes,&patch_bytes)<0 &&
+          patch_bytes==12345 && out[0]==0x5a);
+    CHECK("short output rejected without publishing",
+          btv_rtl_build_patch_simple(fw,fw_bytes,out,fw_bytes-1,&patch_bytes)<0 &&
+          patch_bytes==12345 && out[0]==0x5a);
+    CHECK("verified raw image copied intact",
+          btv_rtl_build_patch_simple(fw,fw_bytes,out,fw_bytes,&patch_bytes)==0 &&
+          patch_bytes==fw_bytes && memcmp(out,fw,fw_bytes)==0);
+    btv_hci_bootstrap_start(&boot,0,0);
+    CHECK("RTL8723A version query starts",btv_hci_bootstrap_vendor_probe(&boot) &&
+          btv_hci_bootstrap_command(&boot,command,sizeof command)==3 &&
+          btv_hci_bootstrap_sent(&boot,1) &&
+          btv_hci_bootstrap_event(&boot,version,sizeof version,2)==1);
+    CHECK("RTL8723A bypasses unsupported ROM query",
+          boot.vendor==BTV_VENDOR_NEED_PATCH &&
+          btv_hci_bootstrap_needs_patch(&boot,&hci,&revision,&subversion,&rom) &&
+          hci==6 && revision==0x000b && subversion==0x1200 &&
+          btv_hci_bootstrap_command(&boot,command,sizeof command)==0);
+    btv_hci_bootstrap_patch(&boot,out,(uint32_t)patch_bytes);
+    CHECK("RTL8723A begins standard Realtek download",
+          btv_hci_bootstrap_command(&boot,command,sizeof command)==256 &&
+          command[0]==0x20 && command[1]==0xfc && command[2]==253 &&
+          command[3]==0 && memcmp(command+4,fw,252)==0);
+    free(wrong);free(out);free(fw);
+}
+
 static void realtek_v2_checks(void)
 {
     static const struct {
@@ -214,7 +264,8 @@ static void realtek_v2_checks(void)
         { 0x0b,20,1,0x000b,0x8852,"rtl8852bu_fw","rtl8852bu_config" },
         { 0x0c,25,0,0x000c,0x8852,"rtl8852cu_fw","rtl8852cu_config" },
         { 0x0c,25,1,0x000c,0x8852,"rtl8852cu_fw","rtl8852cu_config" },
-        { 0x0c,47,0,0x0087,0x8852,"rtl8852btu_fw","rtl8852btu_config" }
+        { 0x0c,47,0,0x0087,0x8852,"rtl8852btu_fw","rtl8852btu_config" },
+        { 0x0c,44,1,0x000a,0x8922,"rtl8922au_fw","rtl8922au_config" }
     };
     unsigned int i;
     for (i = 0; i < sizeof cases / sizeof cases[0]; ++i)
@@ -1172,6 +1223,7 @@ int main(void)
     bcm_firmware_checks();
     composite_usb_checks();
     realtek_checks();
+    realtek_8723a_checks();
     realtek_v2_checks();
     realtek_v2_bootstrap();
     intel_bootstrap();

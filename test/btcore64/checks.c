@@ -25,6 +25,7 @@
 
 #include "bt_core.h"
 #include "bt_reconnect.h"
+#include "rtl_firmware.h"
 #include "check.h"
 
 /* ---------------------------------------------------------------- the fake */
@@ -54,6 +55,10 @@ static int full_controller;
 static int fake_realtek;
 static int fake_realtek_v2;
 static int fake_realtek_cu;
+static int fake_rtl_a, fake_rtl_8922, rtl_bad_data;
+static size_t rtl_expected_size, rtl_position;
+static unsigned int rtl_fragments, rtl_releases;
+static uint8_t *rtl_expected;
 static int fake_rom_failure;
 static int fake_bcm, bcm_missing, bcm_reject_record, bcm_bad_data, bcm_usb_error;
 static unsigned int bcm_records;
@@ -83,6 +88,10 @@ static unsigned int boot_reply(uint16_t opcode, uint8_t *e)
 	case 0x1001: n = 14; e[6] = 9; e[7] = 0x7e; e[8] = 0x01; e[9] = 9;
 	             e[10] = 0x31; e[11] = 0x01; e[12] = 0x19; e[13] = 0x61;
 	             if (fake_bcm) { e[10] = 0x0f; e[11] = 0; }
+	             if (fake_rtl_a) { e[6]=6; e[7]=11; e[8]=0;
+	                 e[10]=0x5d; e[11]=0; e[12]=0; e[13]=0x12; }
+	             if (fake_rtl_8922) { e[6]=12; e[7]=10; e[8]=0;
+	                 e[10]=0x5d; e[11]=0; e[12]=0x22; e[13]=0x89; }
 	             if (fake_realtek) { e[6] = 6; e[7] = 10; e[8] = 0;
 	                 e[10] = 0x5d; e[11] = 0; e[12] = 0x61; e[13] = 0x87; }
 	             if (fake_realtek_v2) { e[6] = 11; e[7] = 11; e[8] = 0;
@@ -92,8 +101,8 @@ static unsigned int boot_reply(uint16_t opcode, uint8_t *e)
 	             break;
 	case 0xfc4c: if (bcm_reject_record) e[5] = 1; break;
 	case 0xfc6d: if (fake_rom_failure) { n = 6; e[5] = 1; }
-	             else { n = 7; e[6] = 2; } break;
-	case 0xfc61: n = 8; e[6] = 7; e[7] = 0; break;
+	             else { n = 7; e[6] = fake_rtl_8922 ? 1 : 2; } break;
+	case 0xfc61: n = 8; e[6] = fake_rtl_8922 ? 0 : 7; e[7] = 0; break;
 	case 0xfc05:
 	             if (fake_intel_modern) {
 	                 static const uint8_t tlv[]={0x10,4,0,4,0,0, 0x11,4,0x10,4,0,0,
@@ -126,6 +135,10 @@ static void answer(const uint8_t *command)
 	uint16_t opcode = (uint16_t)(command[0] | (command[1] << 8));
 	uint8_t e[80];
 
+	if (opcode==0xfc20 && (fake_rtl_a || fake_rtl_8922)) {
+		uint8_t ack[]={0x0e,5,1,0x20,0xfc,0,0};
+		ack[6]=command[3]; send_event(ack,sizeof ack); return;
+	}
 	if (opcode==0xfc01 && fake_intel_download) {
 		static const uint8_t booted[]={0xff,1,2};
 		fake_intel_image=0x23; send_event(booted,sizeof booted); return;
@@ -188,6 +201,12 @@ int btv_host_bridge_submit(unsigned int kind, const uint8_t *data,
 	*ticket = ++next_ticket;
 	ticket_kind[*ticket % TICKETS] = (uint8_t)kind;
 	if (kind == BTV_HOST_BRIDGE_COMMAND) {
+		if ((fake_rtl_a || fake_rtl_8922) && bytes >= 4 && data[0]==0x20 && data[1]==0xfc) {
+			size_t part=bytes-4;
+			if (!rtl_expected || rtl_position>rtl_expected_size || part>rtl_expected_size-rtl_position ||
+			    memcmp(data+4,rtl_expected+rtl_position,part)!=0) rtl_bad_data=1;
+			rtl_position+=part; ++rtl_fragments;
+		}
 		if (fake_bcm && bytes >= 3 && data[1]==0xfc && (data[0]==0x4c || data[0]==0x4e)) {
 			if (!bcm_expected || bcm_position> bcm_size || bytes> bcm_size-bcm_position ||
 			    memcmp(data,bcm_expected+bcm_position,bytes)!=0) bcm_bad_data=1;
@@ -290,10 +309,47 @@ static const uint8_t *failed_vendor_patch(uint8_t version, uint16_t revision, ui
 	return NULL;
 }
 static int v2_needs_security(uint8_t version, uint16_t revision, uint16_t subversion)
-{ return version == 11 && revision == 11 && subversion == 0x8852; }
+{ return (version == 11 && revision == 11 && subversion == 0x8852) ||
+         (version == 12 && revision == 10 && subversion == 0x8922); }
 static int modern_requires_rom(uint8_t version, uint16_t revision, uint16_t subversion)
 { return v2_needs_security(version, revision, subversion) ||
          (revision == 14 && subversion == 0x8761); }
+static void rtl_test_release(void)
+{
+    if (rtl_expected) { free(rtl_expected); rtl_expected=NULL; ++rtl_releases; }
+}
+static uint8_t *rtl_fixture(const char *leaf, size_t *size)
+{
+    char path[160]; FILE *f; long n; uint8_t *data;
+    snprintf(path,sizeof path,"../../desktop/firmware/%s,ffd",leaf);
+    f=fopen(path,"rb"); if (!f) return NULL;
+    if (fseek(f,0,SEEK_END) || (n=ftell(f))<0 || fseek(f,0,SEEK_SET)) {fclose(f);return NULL;}
+    data=malloc((size_t)n+1); if (!data || fread(data,1,(size_t)n,f)!=(size_t)n) {
+        free(data);fclose(f);return NULL;
+    }
+    fclose(f); *size=(size_t)n; return data;
+}
+static const uint8_t *rtl_test_patch(uint8_t ver,uint16_t rev,uint16_t lmp,
+                                     uint8_t rom,uint8_t security,uint32_t *size)
+{
+    uint8_t project=0, *fw, *cfg=NULL; int required=0, fmt, result;
+    size_t fw_size=0,cfg_size=0,produced=0;
+    const char *leaf=btv_rtl_firmware_name(ver,rev,lmp,&project,&required);
+    if (!leaf) {*size=0;return NULL;}
+    *size=UINT32_MAX;
+    fw=rtl_fixture(leaf,&fw_size); if (!fw) return NULL;
+    fmt=btv_rtl_firmware_format(ver,rev,lmp);
+    if (fmt==2) cfg=rtl_fixture("rtl8922au_config",&cfg_size);
+    if (fmt==2 && !cfg) {free(fw);return NULL;}
+    rtl_test_release(); rtl_expected=malloc(fw_size+cfg_size);
+    if (!rtl_expected) {free(fw);free(cfg);return NULL;}
+    result=fmt==3 ? btv_rtl_build_patch_simple(fw,fw_size,rtl_expected,fw_size+cfg_size,&produced) :
+           btv_rtl_build_patch_v2(fw,fw_size,cfg,cfg_size,rom,project,security,
+                                  rtl_expected,fw_size+cfg_size,&produced);
+    free(fw);free(cfg);
+    if (result) {rtl_test_release();return NULL;}
+    rtl_expected_size=produced; *size=(uint32_t)produced; return rtl_expected;
+}
 static int intel_selected(void) { return 1; }
 static uint8_t intel_test_firmware[652];
 static const uint8_t intel_test_config[]={3,1,2,3,2,4,5};
@@ -1825,6 +1881,43 @@ static void adapter_identification(void)
 	full_controller = 0;
 }
 
+static void new_realtek_startup(void)
+{
+    unsigned int i;
+    printf("RTL8723A and RTL8922AU USB firmware startup\n");
+    btc_vendor_patch=rtl_test_patch; btc_vendor_release=rtl_test_release;
+    btc_vendor_needs_security=v2_needs_security; btc_vendor_requires_rom=modern_requires_rom;
+    full_controller=1; fake_rtl_a=1; rtl_position=rtl_expected_size=rtl_fragments=rtl_releases=0; rtl_bad_data=0;
+    sent_count=queue_head=queue_tail=0;
+    CHECK("RTL8723A core startup begins",btc_start(&core,(struct btc_profiles *)profiles_storage,&completion,clock_ms));
+    for(i=0;i<2000 && core.state!=BTC_READY && core.state!=BTC_FAILED;++i) pump(1);
+    CHECK("RTL8723A real raw image completes without a ROM query",
+          core.state==BTC_READY && !rtl_bad_data && rtl_position==rtl_expected_size &&
+          rtl_expected_size==24548u && rtl_fragments==98 && rtl_releases==1 &&
+          opcode_of(0)==0x1001 && opcode_of(1)==0xfc20);
+    btc_stop(&core); for(i=0;i<10 && core.state!=BTC_OFF;++i) pump(1);
+    fake_rtl_a=0; fake_rtl_8922=1; rtl_position=rtl_expected_size=rtl_fragments=0; rtl_bad_data=0;
+    sent_count=queue_head=queue_tail=0;
+    CHECK("RTL8922AU core startup begins",btc_start(&core,(struct btc_profiles *)profiles_storage,&completion,clock_ms));
+    for(i=0;i<3000 && core.state!=BTC_READY && core.state!=BTC_FAILED;++i) pump(1);
+    CHECK("RTL8922AU matching ROM image completes",
+          core.state==BTC_READY && !rtl_bad_data && rtl_position==rtl_expected_size &&
+          rtl_expected_size==71307u && rtl_fragments==283 && rtl_releases==2 &&
+          opcode_of(0)==0x1001 && opcode_of(1)==0xfc6d && opcode_of(2)==0xfc61 && opcode_of(3)==0xfc20);
+    btc_stop(&core); for(i=0;i<10 && core.state!=BTC_OFF;++i) pump(1);
+    fake_rtl_8922=0; fake_rtl_a=1; rtl_position=rtl_expected_size=rtl_fragments=0; rtl_bad_data=0;
+    sent_count=queue_head=queue_tail=0;
+    CHECK("RTL8723A starts before an interrupted firmware load",
+          btc_start(&core,(struct btc_profiles *)profiles_storage,&completion,clock_ms));
+    for(i=0;i<100 && rtl_fragments<3 && core.state!=BTC_FAILED;++i) pump(1);
+    CHECK("RTL8723A firmware is owned while loading",rtl_fragments>=3 && rtl_expected!=NULL);
+    btc_stop(&core); for(i=0;i<10 && core.state!=BTC_OFF;++i) pump(1);
+    CHECK("stopping during Realtek firmware loading releases the image",
+          core.state==BTC_OFF && rtl_expected==NULL && rtl_releases==3);
+    fake_rtl_a=fake_rtl_8922=full_controller=0; btc_vendor_patch=NULL;btc_vendor_release=NULL;
+    btc_vendor_needs_security=NULL;btc_vendor_requires_rom=NULL;
+}
+
 static void broadcom_startup(void)
 {
     unsigned int i;
@@ -2070,6 +2163,7 @@ int main(void)
 {
 	bringup();
 	adapter_identification();
+	new_realtek_startup();
 	broadcom_startup();
 	background_start();
 	collisions();

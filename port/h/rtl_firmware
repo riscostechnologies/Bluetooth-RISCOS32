@@ -24,13 +24,18 @@
 const char *btv_rtl_firmware_name(uint8_t hci_version, uint16_t hci_revision,
                                   uint16_t lmp_subversion, uint8_t *project,
                                   int *required_config);
-/* 1 for the original format, 2 for RTBTCore, 0 for an unknown controller. */
+/* 1 for the original format, 2 for RTBTCore, 3 for the verified RTL8723A
+ * raw image, 0 for an unknown controller. */
 int btv_rtl_firmware_format(uint8_t hci_version, uint16_t hci_revision,
                             uint16_t lmp_subversion);
 
 /* 0 and *patch_bytes set on success; negative when the file is not one the
  * chip can take (bad signature, wrong project, no section for this ROM
  * version, or out too small: it needs at most fw_bytes + cfg_bytes). */
+/* The raw RTL8723A has no embedded container metadata. Only the supplied
+ * upstream image is accepted; output remains unchanged on failure. */
+int btv_rtl_build_patch_simple(const uint8_t *fw, size_t fw_bytes,
+                               uint8_t *out, size_t out_bytes, size_t *patch_bytes);
 int btv_rtl_build_patch(const uint8_t *fw, size_t fw_bytes,
                         const uint8_t *cfg, size_t cfg_bytes,
                         uint8_t rom_version, uint8_t project,

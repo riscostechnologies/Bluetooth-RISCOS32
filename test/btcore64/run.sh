@@ -11,7 +11,7 @@ CF="-funsigned-char -g -w -I$B/build/include -I$T"
 run(){ name=$1; shift; t=$1; shift; gcc $CF $t $(src "$@") -x c $T/check.c -o $O/$name; if $O/$name > $O/$name.log; then grep -E "FAIL|checks|passed" $O/$name.log; else cat $O/$name.log; return 1; fi; }
 run lesc "-x c $T/lesc.c" bt_core bt_reconnect bt_l2cap bt_le le_crypto p256 hid_input hid_report hid_extras hid_pad hci_bootstrap hci_stream hci_frame hci_version
 run a2dp "-x c $T/a2dp.c" bt_core bt_reconnect bt_l2cap bt_a2dp avrcp bt_profiles bt_sdp_server hid_input bt_hid bt_sdpc hid_sdp hid_report hid_extras hid_pad sdp_data sbc_encoder sound_ring hci_bootstrap hci_stream hci_frame hci_version bt_info
-run checks "-x c $T/checks.c" bt_core bt_reconnect hci_bootstrap hci_stream hci_frame hci_version
+run checks "-x c $T/checks.c" bt_core bt_reconnect hci_bootstrap hci_stream hci_frame hci_version rtl_firmware
 run le "-x c $T/le.c" le_crypto p256
 run hidmap "-x c $T/hidmap.c" hid_report hid_input
 run hidx "-x c $T/hidx.c" bt_sdpc hid_sdp hid_extras hid_pad sdp_data
@@ -247,3 +247,60 @@ Path(sys.argv[2]).write_text(pre+kind+'\n'+output+post)
 PYTEST
 gcc $CF -std=c99 "$O/bulk-output.c" -o "$O/bulk-output"
 "$O/bulk-output"
+
+# Exercise the module's actual firmware provider with host file and USB stubs.
+python3 - "$B" "$O/vendor-provider.c" <<'PYTEST'
+from pathlib import Path
+import sys
+source=(Path(sys.argv[1])/'port/c/module_core').read_text()
+provider=source[source.index('static void release_vendor_patch('):source.index('static int vendor_needs_security(')]
+pre=r'''
+#include <assert.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include "rtl_firmware.h"
+static uint8_t *vendor_patch;
+static int usb=1, corrupt, config_reads;
+static void btv_host_bridge_note(const char *a,const char *b) { (void)a;(void)b; }
+static void file_note(const char *a,const char *b,const char *c,uint32_t d) { (void)a;(void)b;(void)c;(void)d; }
+static int btv_host_bridge_is_usb(void) { return usb; }
+static uint8_t *read_firmware(const char *leaf,uint32_t *length) {
+    char path[160]; FILE *f; long n; uint8_t *p;
+    if (strstr(leaf,"config")) ++config_reads;
+    snprintf(path,sizeof path,"../../desktop/firmware/%s,ffd",leaf);
+    f=fopen(path,"rb"); if (!f) return NULL;
+    if (fseek(f,0,SEEK_END) || (n=ftell(f))<0 || fseek(f,0,SEEK_SET)) {fclose(f);return NULL;}
+    p=malloc((size_t)n+1); if (!p || fread(p,1,(size_t)n,f)!=(size_t)n) {free(p);fclose(f);return NULL;}
+    fclose(f); *length=(uint32_t)n;
+    if (corrupt) memset(p,0,(size_t)n);
+    return p;
+}
+'''
+post=r'''
+int main(void) {
+    const uint8_t *image; uint8_t *expected; uint32_t n, bytes;
+    image=make_vendor_patch(6,0x000b,0x1200,0,0,&n);
+    expected=read_firmware("rtl8723a_fw",&bytes);
+    assert(image && expected && n==24548 && n==bytes && !config_reads && !memcmp(image,expected,n));
+    free(expected); release_vendor_patch(); assert(!vendor_patch);
+    corrupt=1; image=make_vendor_patch(6,0x000b,0x1200,0,0,&n);
+    assert(!image && n==UINT32_MAX && !vendor_patch && !config_reads); corrupt=0;
+    image=make_vendor_patch(12,0x000a,0x8922,1,0,&n);
+    expected=read_firmware("rtl8922au_fw",&bytes);
+    assert(image && expected && n==71307 && bytes==71360 && config_reads==1 &&
+           !memcmp(image,expected+40,71301));
+    free(expected); release_vendor_patch();
+    image=make_vendor_patch(12,0x000a,0x8922,1,7,&n);
+    assert(!image && n==UINT32_MAX && !vendor_patch);
+    image=make_vendor_patch(12,0x000b,0x8922,1,0,&n); assert(!image && n==0);
+    usb=0; image=make_vendor_patch(6,0x000b,0x1200,0,0,&n); assert(!image && n==0);
+    puts("native firmware provider validates both new Realtek images");
+    return 0;
+}
+'''
+Path(sys.argv[2]).write_text(pre+provider+post)
+PYTEST
+gcc $CF -std=c99 "$O/vendor-provider.c" $(src rtl_firmware) -o "$O/vendor-provider"
+"$O/vendor-provider"

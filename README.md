@@ -1,7 +1,7 @@
 # Bluetooth for RISC OS (32-bit)
 
 A Bluetooth host stack for 32-bit RISC OS 5 that works through a USB
-Bluetooth adapter or supported built-in radios. Version 1.21 (development).
+Bluetooth adapter or supported built-in radios. Version 1.22 (development).
 
 - **Audio:** plays the computer's sound through Bluetooth speakers and
   headphones (A2DP, SBC).
@@ -79,11 +79,15 @@ The USB firmware loader includes experimental matches for Realtek RTL8761A,
 RTL8723B, RTL8723D, RTL8821A, RTL8821C and RTL8822B, as well as RTL8761BU.
 Their supplied patch files and ROM-section selection pass host tests; these
 additional controllers have not yet been verified on RISC OS hardware.
+Experimental RTL8723A USB support is also included. Its raw firmware has no
+container metadata, so the loader accepts only the supplied image after a
+length and CRC check and skips the unsupported ROM-version query. It has not
+yet been tested on physical RISC OS hardware.
 Experimental RTL8761CU support and its firmware are also included; the
 controller has not yet been tested on RISC OS.
 
 Experimental RTBTCore firmware support is also included for RTL8822CU,
-RTL8851BU, RTL8852AU, RTL8852BU, RTL8852CU and RTL8852BTU. The matching
+RTL8851BU, RTL8852AU, RTL8852BU, RTL8852CU, RTL8852BTU and RTL8922AU. The matching
 firmware and configuration files are supplied. The loader selects by HCI
 identity, ROM revision and the controller's security selector; a controller
 whose required ROM section or matching security header is absent is not sent
@@ -95,8 +99,10 @@ unsuitable, startup now reports a firmware error; `BTReport` records details.
 Controllers whose reported identity does not match a firmware entry can
 still continue without a patch, including controllers already running a
 firmware version that reports a different identity.
-The included RTL8852BU firmware has sections for ROM versions 0 and 1;
-other revisions need a matching redistributable firmware file.
+The included RTL8852BU firmware has sections for ROM versions 0 and 1; the
+RTL8922AU firmware has a section for ROM version 1. Other revisions, or a
+security selector requiring a header absent from the supplied image, stop
+with an error.
 
 Older cached keyboard layouts that contain modifiers but no recognised keys
 are read again without removing the bond. Existing ordinary keyboard and mouse

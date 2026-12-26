@@ -65,6 +65,18 @@ request and defers controller submission to an OS callback after
 required capability is absent. Its `--control-safety` gate exercises the same
 deferred path first with a read-only USB device-descriptor request.
 
+The bundled USBDriver 1.35 (`desktop/modules/USBDriver`, SHA-256
+`a854ea45f846164b5dd0e39649fb108bec73b6b7e5aacd26eaa64be45547f1c1`)
+contains the asynchronous and release extensions. Inspection of this binary
+shows that the control-IN path permits short transfers, while its completion
+interface exposes only a status byte and releases the underlying transfer. It
+does not expose the actual byte count. A successful status therefore cannot
+establish that an input buffer was filled. MediaTek vendor register and WMT
+reads need a length-reporting interface before they can be used safely; do
+not infer a length by inspecting unchanged buffer bytes or private driver
+memory. This observation has not been tested against a physical MediaTek
+controller.
+
 Device removal marks every outstanding ticket as an I/O failure and prevents
 new submissions. The module listens for `Service_DeviceDead` and matches its
 R2 DeviceFS handle to the handle captured from `GetHandles2`; USBDriver dying
