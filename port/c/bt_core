@@ -2451,6 +2451,22 @@ static void poll_transport(btc_core *core)
             if (core->state == BTC_BOOTING)
             {
                 btc_note("boot event code|len", c->data[0] << 8 | c->bytes);
+                if (core->boot.vendor == BTV_VENDOR_VERSION && core->boot.awaiting)
+                {
+                    btv_hci_version version;
+                    /* Keep the controller identity even if its firmware or
+                     * later initialisation fails before the core is ready. */
+                    if (btv_hci_version_event(c->data, c->bytes, &version) ==
+                        BTV_VERSION_READY)
+                    {
+                        btc_note("adapter HCI version|manufacturer",
+                                 (uint32_t)version.hci_version << 16 |
+                                 version.manufacturer);
+                        btc_note("adapter HCI revision|LMP subversion",
+                                 (uint32_t)version.hci_revision << 16 |
+                                 version.lmp_subversion);
+                    }
+                }
                 if (btv_hci_bootstrap_event(&core->boot, c->data, c->bytes,
                                             core->now) < 0)
                     fail(core, 0x0404u);

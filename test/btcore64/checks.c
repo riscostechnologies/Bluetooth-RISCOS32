@@ -185,7 +185,23 @@ int btv_host_bridge_cancel(uint32_t ticket, uint32_t *windows_error)
 }
 
 /* What rides on the links is not under test. */
-void btv_host_bridge_note(const char *a, const char *b) { (void)a; (void)b; }
+static char adapter_hci_note[96], adapter_revision_note[96];
+void btv_host_bridge_note(const char *a, const char *b)
+{
+	(void)a;
+	if (b != NULL && strstr(b, "adapter HCI version|manufacturer") != NULL)
+		snprintf(adapter_hci_note, sizeof adapter_hci_note, "%s", b);
+	if (b != NULL && strstr(b, "adapter HCI revision|LMP subversion") != NULL)
+		snprintf(adapter_revision_note, sizeof adapter_revision_note, "%s", b);
+}
+
+static const uint8_t *no_vendor_patch(uint16_t revision, uint16_t subversion,
+				      uint8_t rom, uint32_t *bytes)
+{
+	(void)revision; (void)subversion; (void)rom;
+	*bytes = 0;
+	return NULL;
+}
 void btc_l2cap_link_closed(btc_core *c, uint8_t l) { (void)c; (void)l; }
 void btc_l2cap_receive(btc_core *c, uint8_t l, const uint8_t *p, size_t n)
 { (void)c; (void)l; (void)p; (void)n; }
@@ -1453,6 +1469,25 @@ static void bringup(void)
 	full_controller = 0;
 }
 
+static void adapter_identification(void)
+{
+	unsigned int i;
+	printf("adapter identification at start-up\n");
+	memset(sent, 0, sizeof sent);
+	sent_count = queue_head = queue_tail = 0;
+	adapter_hci_note[0] = adapter_revision_note[0] = 0;
+	full_controller = 1;
+	btc_vendor_patch = no_vendor_patch;
+	CHECK("the core starts with vendor probing", btc_start(&core, (struct btc_profiles *)profiles_storage,
+	                                                        &completion, clock_ms));
+	for (i = 0; i < 300 && core.state != BTC_READY && core.state != BTC_FAILED; ++i) pump(1);
+	CHECK("a non-Realtek adapter still reaches Ready", core.state == BTC_READY);
+	CHECK("report records HCI version and manufacturer", strstr(adapter_hci_note, "00090131") != NULL);
+	CHECK("report records HCI revision and LMP subversion", strstr(adapter_revision_note, "017e6119") != NULL);
+	btc_vendor_patch = NULL;
+	full_controller = 0;
+}
+
 /* The desktop must not wait for the controller: btc_start returns at once,
  * the core stays Starting (and sends nothing) while the transport brings
  * the controller up in the background, then the HCI bring-up follows. */
@@ -1644,6 +1679,7 @@ static void scan_with_audio(void)
 int main(void)
 {
 	bringup();
+	adapter_identification();
 	background_start();
 	collisions();
 	discoverable();

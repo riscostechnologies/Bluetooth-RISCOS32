@@ -1,14 +1,16 @@
 # Bluetooth for RISC OS (32-bit)
 
 A Bluetooth host stack for 32-bit RISC OS 5 that works through a USB
-Bluetooth adapter or supported built-in radios. Version 1.05 (development).
+Bluetooth adapter or supported built-in radios. Version 1.06 (development).
 
 - **Audio:** plays the computer's sound through Bluetooth speakers and
   headphones (A2DP, SBC).
 - **Input:** works with Bluetooth mice and keyboards, both classic (HID)
   and Low Energy (HID over GATT, with LE Secure Connections pairing).
 - **Reconnection:** paired devices come back by themselves at start-up and
-  when they wake.
+  when they wake. Disconnecting a device cancels its pending connection and
+  retry attempts; its per-device automatic reconnect setting is also honoured
+  while a start-up attempt is pending.
 
 Tested on a Raspberry Pi CM4 under RISC OS 5.31 with a TP-Link UB400
 (CSR8510) adapter. Realtek RTL8761B adapters, such as the TP-Link UB4A and
@@ -34,6 +36,12 @@ for mice, keyboards or A2DP. Recognition of an adapter's USB layout does
 not guarantee that its chipset's firmware or all of its features are
 supported; high-speed adapters and other vendor-specific firmware loaders
 have not yet been added.
+
+If an adapter is detected but does not start, double-click `BTReport` inside
+the installed `!Bluetooth` and send the resulting report. When the
+controller answers the initial version query, the notes include its HCI
+version, manufacturer, revision and LMP subversion, even if start-up fails
+later. These identify the firmware needed for additional chipsets.
 
 The software has three parts:
 
