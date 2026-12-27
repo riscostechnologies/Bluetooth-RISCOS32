@@ -18,8 +18,8 @@
 #include <string.h>
 
 #define TASK_NAME "Bluetooth"
-#define VERSION_TEXT "1.46 (27-Dec-26)"
-#define VOICE_VERSION 146
+#define VERSION_TEXT "1.47 (27-Dec-26)"
+#define VOICE_VERSION 147
 
 #define SWI_CORE 0x000d7bc8
 #define SWI_SCAN 0x000d7bc9

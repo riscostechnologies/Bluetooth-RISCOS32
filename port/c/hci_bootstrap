@@ -702,6 +702,10 @@ const char *btv_hci_bcm_firmware_leaf(unsigned int profile)
     case 3: return "bcm_0a5c_21e8";
     case 4: return "bcm_0b05_17cb";
     case 5: return "bcm_0b05_17cf";
+    case 6: return "bcm_050d_065a";
+    case 7: return "bcm_13d3_3404";
+    case 8: return "bcm_0a5c_22be";
+    case 9: return "bcm_19ff_0239";
     default: return NULL;
     }
 }
@@ -712,7 +716,8 @@ int btv_hci_bootstrap_bcm_probe_profile(btv_hci_bootstrap *boot, unsigned int pr
         boot->vendor != BTV_VENDOR_NONE || btv_hci_bcm_firmware_leaf(profile) == NULL) return 0;
     boot->vendor = BTV_VENDOR_BCM_RESET;
     boot->bcm_attempted = 1;
-    boot->bcm_expected_lmp = profile == 1 ? 0 : 0x220eu;
+    /* The Dynex/Insignia profile uses BCM20702B0 rather than 220e. */
+    boot->bcm_expected_lmp = profile == 1 ? 0 : profile == 9 ? 0x410eu : 0x220eu;
     return 1;
 }
 

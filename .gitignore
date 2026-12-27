@@ -3,3 +3,12 @@ build/
 __pycache__/
 desktop/modules/*,ffa
 desktop/firmware/BCM4345C5*
+# Adapter-specific Broadcom patches are supplied by the owner, not shipped.
+desktop/firmware/bcm_0a5c_21e6*
+desktop/firmware/bcm_0a5c_21e8*
+desktop/firmware/bcm_0b05_17cb*
+desktop/firmware/bcm_0b05_17cf*
+desktop/firmware/bcm_050d_065a*
+desktop/firmware/bcm_13d3_3404*
+desktop/firmware/bcm_0a5c_22be*
+desktop/firmware/bcm_19ff_0239*

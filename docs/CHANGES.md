@@ -1,5 +1,15 @@
 # BluetoothVoice changes
 
+## Development build 1.47 (27 Dec 2026)
+
+* Recognise four additional documented BCM20702 USB identities, including
+  Belkin, AzureWave, Broadcom and Dynex/Insignia adapters.
+* Select optional owner-supplied, board-matched firmware only after checking
+  the controller manufacturer and expected revision. No additional firmware
+  is included.
+* Host simulations cover the USB layouts, missing and malformed images, and
+  matching and mismatched revisions. Physical-device testing is outstanding.
+
 ## Development build 1.46 (27 Dec 2026)
 
 * Retry Low Energy pairing and encryption setup commands when the shared

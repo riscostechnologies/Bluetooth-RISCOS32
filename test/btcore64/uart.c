@@ -1330,7 +1330,9 @@ static void bcm_usb_checks(void)
     {
         static const struct { uint16_t vendor,product; const char *leaf; } ids[]={
             {0x0a5c,0x21e6,"bcm_0a5c_21e6"}, {0x0a5c,0x21e8,"bcm_0a5c_21e8"},
-            {0x0b05,0x17cb,"bcm_0b05_17cb"}, {0x0b05,0x17cf,"bcm_0b05_17cf"}
+            {0x0b05,0x17cb,"bcm_0b05_17cb"}, {0x0b05,0x17cf,"bcm_0b05_17cf"},
+            {0x050d,0x065a,"bcm_050d_065a"}, {0x13d3,0x3404,"bcm_13d3_3404"},
+            {0x0a5c,0x22be,"bcm_0a5c_22be"}, {0x19ff,0x0239,"bcm_19ff_0239"}
         };
         unsigned int i; int good=1;
         for (i=0;i<sizeof ids/sizeof ids[0];++i)
@@ -1343,7 +1345,18 @@ static void bcm_usb_checks(void)
                 btv_usb_service_decode(record,bytes,0,&result)!=BTV_USB_READY ||
                 result.vendor!=ids[i].vendor || result.product!=ids[i].product) good=0;
         }
-        CHECK("four exact BCM20702 vendor layouts select their own firmware names",good);
+        CHECK("eight exact BCM20702 vendor layouts select their own firmware names",good);
+    }
+    {
+        static const uint8_t active[] = {9,4,1,1,2,0xe0,1,1,0,
+            7,5,0x83,1,17,0,1, 7,5,3,1,17,0,1};
+        dev[8]=0xd3; dev[9]=0x13; dev[10]=4; dev[11]=0x34;
+        memcpy(cfg+sizeof config,active,sizeof active);
+        bytes+=sizeof active; record[0]=(uint8_t)bytes; cfg[2]=(uint8_t)(sizeof config+sizeof active);
+        CHECK("BCM20702 accepts a documented standard-class voice alternate",
+              btv_usb_service_decode(record,bytes,1,&result)==BTV_USB_READY &&
+              result.endpoints.sco_in_packet==17 && result.endpoints.sco_out_packet==17);
+        bytes-=sizeof active; record[0]=(uint8_t)bytes; cfg[2]=sizeof config;
     }
     dev[8]=0x5c; dev[9]=0x0a; dev[10]=0x10; dev[11]=0x64;
     dev[10]=0x11;
@@ -1405,6 +1418,34 @@ static void bcm_firmware_checks(void)
         btv_hci_bootstrap_start(&copy,now,0);
         CHECK("unknown Broadcom profile is rejected before changing startup",
               !btv_hci_bootstrap_bcm_probe_profile(&copy,99) && copy.vendor==BTV_VENDOR_NONE);
+    }
+    {
+        unsigned int profile; int good = 1;
+        for (profile=6; profile<=9; ++profile)
+        {
+            btv_hci_bootstrap custom, mismatch;
+            uint8_t reported[sizeof version];
+            btv_hci_bootstrap_start(&custom,now,0);
+            if (!btv_hci_bootstrap_bcm_probe_profile(&custom,profile) ||
+                !btv_hci_bootstrap_sent(&custom,now) ||
+                bcm_complete(&custom,now+1,0x0c03,0)!=1 ||
+                !btv_hci_bootstrap_sent(&custom,now+2)) {good=0;continue;}
+            memcpy(reported,version,sizeof reported);
+            reported[12]=0x0e; reported[13]=profile==9 ? 0x41 : 0x22;
+            mismatch=custom; reported[13]=profile==9 ? 0x22 : 0x41;
+            if (btv_hci_bootstrap_event(&mismatch,reported,sizeof reported,now+3)>=0 ||
+                mismatch.error!=BTV_BOOT_FIRMWARE_ERROR) good=0;
+            reported[13]=profile==9 ? 0x41 : 0x22;
+            mismatch=custom; reported[10]=0x5d;
+            if (btv_hci_bootstrap_event(&mismatch,reported,sizeof reported,now+3)>=0 ||
+                mismatch.error!=BTV_BOOT_FIRMWARE_ERROR) good=0;
+            reported[10]=0x0f;
+            if (btv_hci_bootstrap_event(&custom,reported,sizeof reported,now+3)!=1 ||
+                custom.vendor!=BTV_VENDOR_BCM_NEED_IMAGE ||
+                !btv_hci_bootstrap_bcm_image(&custom,tiny,sizeof tiny) ||
+                custom.vendor!=BTV_VENDOR_BCM_MINI) good=0;
+        }
+        CHECK("four added Broadcom profiles require the right manufacturer and controller revision",good);
     }
     CHECK("Broadcom manufacturer permits image selection",
           btv_hci_bootstrap_event(&boot,version,sizeof version,++now)==1 &&

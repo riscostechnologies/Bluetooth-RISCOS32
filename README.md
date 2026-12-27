@@ -1,7 +1,7 @@
 # Bluetooth for RISC OS (32-bit)
 
 A Bluetooth host stack for 32-bit RISC OS 5 that works through a USB
-Bluetooth adapter or supported built-in radios. Version 1.46 (development).
+Bluetooth adapter or supported built-in radios. Version 1.47 (development).
 
 - **Audio:** plays the computer's sound through Bluetooth speakers and
   headphones (A2DP, SBC).
@@ -91,10 +91,10 @@ image, and waits for each HCI command to complete. The complete download has
 been tested with a simulated controller; physical adapter and RISC OS hardware
 testing is still needed.
 
-Experimental recognition also covers BCM20702A1 USB IDs `0a5c:21e6`,
-`0a5c:21e8`, `0b05:17cb` and `0b05:17cf`. These can use an HCD file supplied
-by the owner; no firmware for them is included. Put the matching file in
-`BootResources:!Bluetooth.Firmware` with the corresponding name below, then
+Experimental recognition also covers the BCM20702 USB adapters listed below,
+including Belkin, AzureWave and Dynex/Insignia models. These can use an HCD
+file supplied by the owner; no firmware for them is included. Put the matching
+file in `BootResources:!Bluetooth.Firmware` with the corresponding name below, then
 restart Bluetooth. The file must be type Data (`&FFD`).
 
 | USB ID | Firmware leaf |
@@ -103,6 +103,10 @@ restart Bluetooth. The file must be type Data (`&FFD`).
 | `0a5c:21e8` | `bcm_0a5c_21e8` |
 | `0b05:17cb` | `bcm_0b05_17cb` |
 | `0b05:17cf` | `bcm_0b05_17cf` |
+| `050d:065a` | `bcm_050d_065a` |
+| `13d3:3404` | `bcm_13d3_3404` |
+| `0a5c:22be` | `bcm_0a5c_22be` |
+| `19ff:0239` | `bcm_19ff_0239` |
 
 Supply only firmware obtained lawfully for the exact adapter and board; the
 USB and controller identity checks cannot verify its oscillator or board

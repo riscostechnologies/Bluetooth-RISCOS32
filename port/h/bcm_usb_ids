@@ -5,7 +5,7 @@
 #include <stdint.h>
 
 /* Exact identities with a documented Bluetooth HCI interface. Profile 1 is
- * the redistributable BCM20703 image; the others require owner-supplied HCDs. */
+ * the redistributable BCM20703 image; the others may use board-matched HCDs. */
 static inline unsigned int btv_bcm_usb_profile(uint16_t vendor, uint16_t product)
 {
     if ((vendor == 0x0bb4u && product == 0x0306u) ||
@@ -14,6 +14,10 @@ static inline unsigned int btv_bcm_usb_profile(uint16_t vendor, uint16_t product
     if (vendor == 0x0a5cu && product == 0x21e8u) return 3;
     if (vendor == 0x0b05u && product == 0x17cbu) return 4;
     if (vendor == 0x0b05u && product == 0x17cfu) return 5;
+    if (vendor == 0x050du && product == 0x065au) return 6;
+    if (vendor == 0x13d3u && product == 0x3404u) return 7;
+    if (vendor == 0x0a5cu && product == 0x22beu) return 8;
+    if (vendor == 0x19ffu && product == 0x0239u) return 9;
     return 0;
 }
 #endif

@@ -72,11 +72,16 @@ layout. The first two are documented in [device output](https://morfikov.github.
 and [an adapter report](https://remoxly.roxlu.com/2019/058/setting-up-a-bluetooth-headset-on-arch-linux);
 the ASUS identities are documented in [a BT400 report](https://gist.github.com/ssledz/69b7f7b0438e653c08c155e244fdf7d8)
 and [a motherboard report](https://bbs.archlinux.org/viewtopic.php?id=183814).
-After Reset, these profiles additionally require Broadcom manufacturer `0x000f`
-and LMP subversion `0x220e` before any image is considered. The owner may
-provide a lawful, board-matched HCD in `BootResources:!Bluetooth.Firmware`:
-use leaf `bcm_0a5c_21e6`, `bcm_0a5c_21e8`, `bcm_0b05_17cb` or
-`bcm_0b05_17cf` respectively, with file type `&FFD`. No such files are included.
+Additional identities are [Belkin `050d:065a`](https://lkml.rescloud.iu.edu/hypermail/linux/kernel/1502.2/00674.html),
+[AzureWave `13d3:3404`](https://lists.ubuntu.com/archives/kernel-team/2015-March/054083.html),
+[Broadcom `0a5c:22be`](https://upd.dev/torvalds/linux/blame/commit/b6cfa1c29afb6d527652938b0eb8db17b194bddc/drivers/bluetooth/btusb.c)
+and [Dynex/Insignia `19ff:0239`](https://lkml.rescloud.iu.edu/1503.0/02711.html).
+After Reset, these profiles require Broadcom manufacturer `0x000f` and the
+expected LMP subversion before any image is considered: `0x410e` for the
+Dynex/Insignia BCM20702B0 and `0x220e` for the other listed adapters. The owner
+may provide a lawful, board-matched HCD in `BootResources:!Bluetooth.Firmware`,
+using the corresponding leaf in the README table and file type `&FFD`. No such
+files are included.
 An absent optional file continues with the existing controller firmware; a
 present but malformed file stops startup. The identity check does not prove an
 image's oscillator or board compatibility. These new profiles have simulated
