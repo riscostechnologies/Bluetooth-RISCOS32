@@ -11,7 +11,7 @@ CF="-funsigned-char -g -w -I$B/build/include -I$T"
 run(){ name=$1; shift; t=$1; shift; gcc $CF $t $(src "$@") -x c $T/check.c -o $O/$name ${TEST_LINK_FLAGS:-}; if $O/$name > $O/$name.log; then grep -E "FAIL|checks|passed|skipped" $O/$name.log; else cat $O/$name.log; return 1; fi; }
 TEST_LINK_FLAGS='-Wl,--wrap=btc_le_send,--wrap=btc_command_queue' run lesc "-x c $T/lesc.c" bt_core bt_reconnect bt_l2cap bt_le le_crypto p256 hid_input hid_report hid_extras hid_pad hci_bootstrap hci_stream hci_frame hci_version
 run a2dp "-x c $T/a2dp.c" bt_core bt_reconnect bt_l2cap bt_a2dp avrcp bt_profiles bt_sdp_server hid_input bt_hid bt_sdpc hid_sdp hid_report hid_extras hid_pad sdp_data sbc_encoder sound_ring hci_bootstrap hci_stream hci_frame hci_version bt_info
-run checks "-x c $T/checks.c" bt_core bt_reconnect hci_bootstrap hci_stream hci_frame hci_version rtl_firmware
+CF="$CF -DBTC_TEST_DIRECT_EVENTS" run checks "-x c $T/checks.c" bt_core bt_reconnect hci_bootstrap hci_stream hci_frame hci_version rtl_firmware
 run le "-x c $T/le.c" le_crypto p256
 run hidmap "-x c $T/hidmap.c" hid_report hid_input
 run hidx "-x c $T/hidx.c" bt_sdpc hid_sdp hid_extras hid_pad sdp_data

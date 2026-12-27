@@ -918,8 +918,10 @@ static void inquiry_result(btc_core *core, const uint8_t *event, size_t bytes)
      * reserved, then class, clock offset, RSSI), 0x2f Extended (the same
      * as 0x22, one response, then 240 octets of Extended Inquiry Response
      * data: Core Vol 4 Part E 7.7.2, 7.7.33, 7.7.38). */
-    unsigned int count = event[2], index, format = event[0];
+    unsigned int count, index, format = event[0];
     size_t record = 14u;
+    if (bytes < 3) return;
+    count = event[2];
     if (format == 0x2f) count = 1;
     if (bytes < 3u + count * record) return;
     for (index = 0; index < count; ++index)
@@ -964,7 +966,9 @@ static void le_advert(btc_core *core, const uint8_t *event, size_t bytes)
     const uint8_t *types, *address_types, *addresses, *lengths, *data, *rssi;
     if (bytes < 4) return;
     n = event[3];
-    if (n == 0 || n > 25u) return;
+    /* Validate the complete fixed part before forming or reading its fields.
+     * Each report contributes type, address type, address, length and RSSI. */
+    if (n == 0 || n > 25u || bytes < 4u + 10u * n) return;
     types = event + 4;
     address_types = types + n;
     addresses = address_types + n;
@@ -975,7 +979,7 @@ static void le_advert(btc_core *core, const uint8_t *event, size_t bytes)
         if (lengths[i] > 31u) return;
         total += lengths[i];
     }
-    if (4u + 9u * n + total > bytes) return;
+    if (4u + 10u * n + total > bytes) return;
     rssi = data + total;
     for (i = 0; i < n; ++i)
     {
@@ -1986,6 +1990,7 @@ static void pairing_event(btc_core *core, const uint8_t *event, size_t bytes)
                                 BTC_R_IGNORE, LINK_NONE);
         break;
     case 0x32: /* IO Capability Response: what the other side can do */
+        if (bytes < 11) return;
         core->remote_io = event[8];
         memcpy(core->remote_io_address, event + 2, 6);
         break;
@@ -1994,7 +1999,8 @@ static void pairing_event(btc_core *core, const uint8_t *event, size_t bytes)
          * keyboard or speaker) is accepted at once, as the specification
          * has the host do.  Where both sides can show six digits it is
          * numeric comparison, and the user decides. */
-        if (bytes >= 12 && !just_works(core, event + 2))
+        if (bytes < 12) return;
+        if (!just_works(core, event + 2))
         {
             prompt_set(core, BTC_PROMPT_CONFIRM, event + 2,
                        ((uint32_t)event[8] | ((uint32_t)event[9] << 8) |
@@ -2040,6 +2046,7 @@ static void pairing_event(btc_core *core, const uint8_t *event, size_t bytes)
                                 BTC_R_IGNORE, LINK_NONE);
         break;
     case 0x36: /* Simple Pairing Complete */
+        if (bytes < 9) return;
         prompt_clear(core);
         if (event[2] != 0) problem(core, 0x0700u | event[2], event + 3);
         break;
@@ -2231,6 +2238,14 @@ static void handle_event(btc_core *core, const uint8_t *event, size_t bytes)
         break;
     }
 }
+
+#ifdef BTC_TEST_DIRECT_EVENTS
+/* Exercise the actual event decoder with tightly sized test allocations. */
+void btc_test_handle_event(btc_core *core, const uint8_t *event, size_t bytes)
+{
+    handle_event(core, event, bytes);
+}
+#endif
 
 /* ---- bring-up ---------------------------------------------------- */
 

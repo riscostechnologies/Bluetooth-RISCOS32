@@ -2625,6 +2625,73 @@ static void scan_with_audio(void)
 	core.audio_busy = 0;
 }
 
+#ifdef BTC_TEST_DIRECT_EVENTS
+extern void btc_test_handle_event(btc_core *, const uint8_t *, size_t);
+
+static void truncated_events(void)
+{
+    unsigned int n, bytes, i;
+    int clean=1;
+    static const uint8_t events[] = { 0x02, 0x22, 0x2f };
+    static const struct { uint8_t code, minimum; } pairing_events[] = {
+        {0x32,11}, {0x33,12}, {0x36,9}
+    };
+    printf("truncated discovery and pairing events\n");
+    rig();
+    core.le_scanning=1; core.le_scan_background=0;
+    for (n=1;n<=25;++n)
+        for (bytes=4;bytes<4u+10u*n;++bytes)
+        {
+            uint8_t *event=(uint8_t *)calloc(bytes,1);
+            if (!event) { clean=0; break; }
+            event[0]=0x3e; event[1]=(uint8_t)(bytes-2); event[2]=2; event[3]=(uint8_t)n;
+            btc_test_handle_event(&core,event,bytes);
+            if (core.device_count || core.stats.le_reports) clean=0;
+            free(event);
+        }
+    CHECK("all incomplete fixed advertising fields are ignored",clean);
+    for (n=1;n<=8;++n)
+        for (bytes=4u+10u*n;bytes<4u+13u*n;++bytes)
+        {
+            uint8_t *event=(uint8_t *)calloc(bytes,1);
+            if (!event) {clean=0;break;}
+            event[0]=0x3e; event[1]=(uint8_t)(bytes-2); event[2]=2; event[3]=(uint8_t)n;
+            for(i=0;i<n;++i) event[4u+8u*n+i]=3;
+            btc_test_handle_event(&core,event,bytes);
+            if (core.device_count || core.stats.le_reports) clean=0;
+            free(event);
+        }
+    CHECK("advertising data and all RSSI bytes must fit before processing",clean);
+    for (i=0;i<sizeof events;++i)
+    {
+        uint8_t *event=(uint8_t *)calloc(2,1);
+        if (!event) {clean=0;break;}
+        event[0]=events[i]; btc_test_handle_event(&core,event,2); free(event);
+    }
+    CHECK("inquiry events without a count are ignored",clean && core.device_count==0);
+    for (i=0;i<sizeof pairing_events/sizeof pairing_events[0];++i)
+        for (bytes=8;bytes<pairing_events[i].minimum;++bytes)
+        {
+            uint8_t *event=(uint8_t *)calloc(bytes,1);
+            if (!event) {clean=0;break;}
+            event[0]=pairing_events[i].code;
+            event[1]=(uint8_t)(bytes-2);
+            btc_test_handle_event(&core,event,bytes);
+            if (core.command_count || core.prompt_kind!=BTC_PROMPT_NONE || core.remote_io)
+                clean=0;
+            free(event);
+        }
+    CHECK("incomplete pairing events do not change state or confirm a pairing",clean);
+    {
+        uint8_t event[8] = {0x36,6,1,1,2,3,4,5};
+        core.prompt_kind=BTC_PROMPT_CONFIRM;
+        btc_test_handle_event(&core,event,sizeof event);
+        CHECK("truncated pairing completion does not clear an existing prompt",
+              core.prompt_kind==BTC_PROMPT_CONFIRM);
+    }
+}
+#endif
+
 int main(void)
 {
 	bringup();
@@ -2652,5 +2719,8 @@ int main(void)
 	low_duty_le();
 	packet_types();
 	scan_with_audio();
+#ifdef BTC_TEST_DIRECT_EVENTS
+	truncated_events();
+#endif
 	return check_summary("btcore");
 }
