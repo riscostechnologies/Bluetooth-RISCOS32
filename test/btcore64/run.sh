@@ -21,6 +21,10 @@ run pure "$(for f in $T/pure.c $T/test_*.c; do printf -- '-x c %s ' $f; done)" h
 run sbc "-x c $T/sbc.c" sbc_encoder
 run uart "-x c $T/uart.c" btuartcalc usb_transport usb_service usb_stream_path rtl_firmware hci_bootstrap hci_frame hci_version
 run mtk-start "-x c $T/mtk_start.c" hci_bootstrap hci_frame hci_version
+run ath3k "-x c $T/ath3k.c" ath3k_boot usb_service usb_transport
+python3 "$T/ath3k_native.py" "$B" "$O/ath3k-native.c"
+gcc $CF -std=c99 "$O/ath3k-native.c" $(src ath3k_boot usb_service usb_transport usb_stream_path) -o "$O/ath3k-native"
+"$O/ath3k-native"
 
 # Check the actual module capability gate as well as the identity table.
 python3 - "$B" "$O/mtk-probe.c" <<'PYTEST'
@@ -493,6 +497,7 @@ pre=r'''
 static btv_native_usb native_backend;
 static uint32_t fake_time;
 static int closed, releases, fail_release, submissions, final_calls, enumerations;
+static void ath3k_release(btv_native_usb *t) { (void)t; }
 static volatile uint8_t disconnect_status;
 static int service_connected(uint8_t **p) {++enumerations;*p=NULL;return 0;}
 static int free_service_record(uint8_t *p) {(void)p;return 1;}

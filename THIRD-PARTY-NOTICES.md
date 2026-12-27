@@ -4,6 +4,14 @@ The third-party files below retain their own licences and copyright notices.
 Source notices appear in the files; firmware notices accompany the binaries.
 Other project files follow their own headers and the terms in `LICENSE`.
 
+## Atheros AR3011 firmware
+
+`desktop/firmware/ath3k_1,ffd` is the unmodified `ath3k-1.fw` from
+linux-firmware, Copyright (c) 2008-2010 Atheros Communications, Inc. Its
+redistribution terms and disclaimer are in `desktop/firmware/Atheros,fff`,
+which is also installed alongside the firmware. The transfer layout was
+checked against NetBSD's `aubtfwl(4)` implementation.
+
 ## NetBSD Bluetooth stack (BSD licences)
 
 Derived from NetBSD's `sys/netbt` (hci_unit.c, hci_event.c, hci_link.c,

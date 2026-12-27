@@ -1,9 +1,11 @@
 # Copyright (c) RISC OS Technologies 2026. All rights reserved.
 # Closed source — not for redistribution.
 # Redistributable files copied into an installer, one leaf per line.
+Atheros,fff
 Cypress,fff
 Licence,fff
 MediaTek,fff
+ath3k_1,ffd
 bcm20703_hcd,ffd
 ibt_0040_0041_ddc,ffd
 ibt_0040_0041_sfi,ffd

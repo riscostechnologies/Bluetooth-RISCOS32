@@ -1,0 +1,88 @@
+/* Copyright (c) RISC OS Technologies 2026. All rights reserved.
+ * Closed source — not for redistribution. */
+/* AR3011 transfer boundaries: NetBSD aubtfwl(4) and aubtfwlreg.h. */
+#include "ath3k_boot.h"
+#include <string.h>
+
+static uint32_t image_crc(const uint8_t *p, uint32_t bytes)
+{
+    uint32_t crc = 0xffffffffu, i;
+    unsigned int bit;
+    for (i = 0; i < bytes; ++i)
+    {
+        crc ^= p[i];
+        for (bit = 0; bit < 8; ++bit)
+            crc = (crc >> 1) ^ (0xedb88320u & (0u - (crc & 1u)));
+    }
+    return ~crc;
+}
+
+int btv_ath3k_start(btv_ath3k_boot *s, const uint8_t *image, uint32_t bytes, uint32_t now)
+{
+    if (s == NULL) return 0;
+    memset(s, 0, sizeof(*s));
+    s->phase = BTV_ATH3K_FAILED;
+    if (image == NULL || bytes != BTV_ATH3K_IMAGE_BYTES ||
+        image_crc(image, bytes) != 0x978e28b3u) return 0;
+    s->image = image; s->bytes = bytes; s->since = now;
+    s->phase = BTV_ATH3K_HEADER;
+    return 1;
+}
+
+int btv_ath3k_next(btv_ath3k_boot *s, uint32_t now, const uint8_t **data, uint32_t *bytes)
+{
+    uint32_t n;
+    if (s == NULL || data == NULL || bytes == NULL) return -1;
+    *data = NULL; *bytes = 0;
+    if (s->phase == BTV_ATH3K_FAILED) return -1;
+    if (s->phase == BTV_ATH3K_DONE) return 0;
+    if ((uint32_t)(now - s->since) >= BTV_ATH3K_TIMEOUT_MS)
+    { s->phase = BTV_ATH3K_FAILED; return -1; }
+    if (s->pending || s->phase >= BTV_ATH3K_WAIT_REMOVE) return 0;
+    n = s->phase == BTV_ATH3K_HEADER ? BTV_ATH3K_HEADER_BYTES : s->bytes - s->offset;
+    if (n > BTV_ATH3K_BLOCK_BYTES) n = BTV_ATH3K_BLOCK_BYTES;
+    if (n == 0 || s->offset > s->bytes || n > s->bytes - s->offset)
+    { s->phase = BTV_ATH3K_FAILED; return -1; }
+    *data = s->image + s->offset; *bytes = n;
+    return 1;
+}
+
+int btv_ath3k_sent(btv_ath3k_boot *s, uint32_t bytes, uint32_t now)
+{
+    const uint8_t *data; uint32_t expected;
+    if (btv_ath3k_next(s, now, &data, &expected) != 1 || bytes != expected) return 0;
+    s->pending = 1; s->pending_bytes = bytes; s->since = now;
+    return 1;
+}
+
+int btv_ath3k_complete(btv_ath3k_boot *s, int success, uint32_t bytes, uint32_t now)
+{
+    if (s == NULL || !s->pending ||
+        (s->phase != BTV_ATH3K_HEADER && s->phase != BTV_ATH3K_BULK)) return 0;
+    if (!success || bytes != s->pending_bytes)
+    { s->phase = BTV_ATH3K_FAILED; s->pending = 0; return 0; }
+    s->offset += bytes; s->pending = 0; s->pending_bytes = 0; s->since = now;
+    s->phase = s->offset == s->bytes ? BTV_ATH3K_WAIT_REMOVE : BTV_ATH3K_BULK;
+    return 1;
+}
+
+int btv_ath3k_removed(btv_ath3k_boot *s, uint32_t now)
+{
+    if (s == NULL) return 0;
+    if (s->phase == BTV_ATH3K_WAIT_REMOVE ||
+        (s->phase == BTV_ATH3K_BULK && s->pending &&
+         s->pending_bytes == s->bytes - s->offset))
+    {
+        s->pending = 0; s->pending_bytes = 0;
+        s->phase = BTV_ATH3K_WAIT_RETURN; s->since = now; return 1;
+    }
+    s->phase = BTV_ATH3K_FAILED; s->pending = 0;
+    return 0;
+}
+
+int btv_ath3k_returned(btv_ath3k_boot *s)
+{
+    if (s == NULL || s->phase != BTV_ATH3K_WAIT_RETURN) return 0;
+    s->phase = BTV_ATH3K_DONE;
+    return 1;
+}

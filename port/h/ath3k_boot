@@ -1,0 +1,32 @@
+/* Copyright (c) RISC OS Technologies 2026. All rights reserved.
+ * Closed source — not for redistribution. */
+/* AR3011 firmware transfer plan; this file does not access USB hardware. */
+#ifndef BTV_ATH3K_BOOT_H
+#define BTV_ATH3K_BOOT_H
+#include <stdint.h>
+
+#define BTV_ATH3K_IMAGE_BYTES 246804u
+#define BTV_ATH3K_HEADER_BYTES 20u
+#define BTV_ATH3K_BLOCK_BYTES 4096u
+#define BTV_ATH3K_TIMEOUT_MS 15000u
+
+enum btv_ath3k_phase {
+    BTV_ATH3K_HEADER, BTV_ATH3K_BULK, BTV_ATH3K_WAIT_REMOVE,
+    BTV_ATH3K_WAIT_RETURN, BTV_ATH3K_DONE, BTV_ATH3K_FAILED
+};
+typedef struct btv_ath3k_boot {
+    const uint8_t *image;
+    uint32_t bytes, offset, pending_bytes, since;
+    uint8_t phase, pending;
+} btv_ath3k_boot;
+
+/* Only the known, unchanged AR3011 image is accepted. */
+int btv_ath3k_start(btv_ath3k_boot *s, const uint8_t *image, uint32_t bytes, uint32_t now);
+/* Peek without reserving: 1 for an output, 0 while waiting, -1 on failure. */
+int btv_ath3k_next(btv_ath3k_boot *s, uint32_t now, const uint8_t **data, uint32_t *bytes);
+int btv_ath3k_sent(btv_ath3k_boot *s, uint32_t bytes, uint32_t now);
+int btv_ath3k_complete(btv_ath3k_boot *s, int success, uint32_t bytes, uint32_t now);
+/* A detach is expected after the final block, including during its completion. */
+int btv_ath3k_removed(btv_ath3k_boot *s, uint32_t now);
+int btv_ath3k_returned(btv_ath3k_boot *s);
+#endif

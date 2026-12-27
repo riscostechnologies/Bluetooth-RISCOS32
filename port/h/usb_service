@@ -20,6 +20,7 @@ typedef struct btv_usb_device
     uint8_t bus;
     uint8_t address;
     uint8_t speed;
+    uint8_t bootloader;       /* exact AR3011 DFU identity, not HCI */
     btv_usb_endpoints endpoints;
 } btv_usb_device;
 
@@ -31,4 +32,7 @@ typedef struct btv_usb_device
  * Bluetooth Interface Association Descriptor in a composite device. */
 int btv_usb_service_decode(const uint8_t *record, size_t bytes,
                             uint8_t alternate, btv_usb_device *output);
+/* Strictly recognise the AR3011 boot-only layout; never publish partial data. */
+int btv_usb_service_ar3011(const uint8_t *record, size_t bytes,
+                           btv_usb_device *output);
 #endif

@@ -1,7 +1,7 @@
 # Bluetooth for RISC OS (32-bit)
 
 A Bluetooth host stack for 32-bit RISC OS 5 that works through a USB
-Bluetooth adapter or supported built-in radios. Version 1.37 (development).
+Bluetooth adapter or supported built-in radios. Version 1.38 (development).
 
 - **Audio:** plays the computer's sound through Bluetooth speakers and
   headphones (A2DP, SBC).
@@ -74,6 +74,13 @@ have passed host simulations but still need physical RISC OS hardware tests.
 For a recognised controller, `BTReport` notes if the driver lacks the needed
 control reads and startup tries the existing firmware instead.
 See `docs/HCI-BOOTSTRAP.md` and `docs/NATIVE-USB-BACKEND.md`.
+
+Experimental Atheros AR3011 startup recognises the boot-only USB identity
+`0cf3:3000` and includes its redistributable firmware. After upload, it waits
+for a single `0cf3:3005` HCI adapter on the same USB bus. Other Atheros
+families, including AR3012, are not covered by this loader. The complete
+upload, removal and recovery paths have passed simulated USB tests; physical
+AR3011 and RISC OS hardware testing is still needed.
 
 Experimental Broadcom BCM20703A1 USB firmware loading is included for USB
 IDs `0bb4:0306` and `0a5c:6410`, including their vendor-specific interface

@@ -88,3 +88,75 @@ int btv_usb_service_decode(const uint8_t *record, size_t bytes,
     *output = result;
     return BTV_USB_READY;
 }
+
+/* AR3011 0cf3:3000 is a vendor-class boot device with a single bulk OUT
+ * endpoint. It is not an HCI adapter until the firmware causes a detach. */
+int btv_usb_service_ar3011(const uint8_t *record, size_t bytes,
+                           btv_usb_device *output)
+{
+    btv_usb_device result;
+    const uint8_t *device, *config, *d;
+    size_t total, offset, available, config_bytes, at, len, name_length, i;
+    unsigned int interfaces = 0, endpoints = 0, packet = 0;
+    if (record == NULL || output == NULL || bytes < USB_SERVICE_PREFIX)
+        return BTV_USB_INVALID;
+    total = service_u16(record); offset = service_u16(record + 2);
+    if (total > bytes || offset < USB_SERVICE_PREFIX || offset > total ||
+        total - offset < 18) return BTV_USB_INVALID;
+    for (name_length = 0; name_length < sizeof(result.name); ++name_length)
+        if (record[4 + name_length] == 0) break;
+    if (name_length == 0 || name_length == sizeof(result.name)) return BTV_USB_INVALID;
+    for (i = 0; i < name_length; ++i)
+        if (!((record[4+i] >= 'A' && record[4+i] <= 'Z') ||
+              (record[4+i] >= 'a' && record[4+i] <= 'z') ||
+              (record[4+i] >= '0' && record[4+i] <= '9'))) return BTV_USB_INVALID;
+    device = record + offset;
+    if (device[0] < 18 || device[0] > total - offset || device[1] != USB_DEVICE_DESCRIPTOR)
+        return BTV_USB_INVALID;
+    if (service_u16(device + 8) != 0x0cf3u || service_u16(device + 10) != 0x3000u ||
+        device[4] != 0xff || device[5] != 0 || device[6] != 0 ||
+        record[28] != BTV_USB_SPEED_FULL) return BTV_USB_UNSUPPORTED;
+    if (record[25] == 0 || record[25] > 127) return BTV_USB_INVALID;
+    offset += device[0]; available = total - offset;
+    if (available < 9) return BTV_USB_INVALID;
+    config = record + offset;
+    config_bytes = service_u16(config + 2);
+    if (config[0] < 9 || config[1] != 2 || config_bytes < config[0] ||
+        config_bytes > available) return BTV_USB_INVALID;
+    if (config[4] != 1 || config[5] != 1) return BTV_USB_UNSUPPORTED;
+    at = config[0];
+    while (at < config_bytes)
+    {
+        d = config + at;
+        if (config_bytes - at < 2 || (len = d[0]) < 2 || len > config_bytes - at)
+            return BTV_USB_INVALID;
+        if (d[1] == 4)
+        {
+            if (len < 9 || interfaces++ != 0) return BTV_USB_INVALID;
+            if (d[2] != 0 || d[3] != 0 || d[4] != 1 || d[5] != 0xff ||
+                d[6] != 0 || d[7] != 0) return BTV_USB_UNSUPPORTED;
+        }
+        else if (d[1] == 5)
+        {
+            if (len < 7 || interfaces != 1 || endpoints++ != 0) return BTV_USB_INVALID;
+            packet = service_u16(d + 4);
+            if (d[2] != 0x02 || (d[3] & 3u) != 2 ||
+                (packet != 8 && packet != 16 && packet != 32 && packet != 64))
+                return BTV_USB_UNSUPPORTED;
+        }
+        at += len;
+    }
+    if (interfaces != 1 || endpoints != 1) return BTV_USB_UNSUPPORTED;
+    memset(&result, 0, sizeof(result));
+    memcpy(result.name, record + 4, name_length);
+    result.vendor = 0x0cf3; result.product = 0x3000;
+    result.revision = (uint16_t)service_u16(device + 12);
+    result.bus = record[24]; result.address = record[25]; result.speed = record[28];
+    result.bootloader = 1;
+    result.endpoints.configuration = 1;
+    result.endpoints.hci_interface = 0;
+    result.endpoints.acl_out = 2;
+    result.endpoints.acl_out_packet = (uint16_t)packet;
+    *output = result;
+    return BTV_USB_READY;
+}

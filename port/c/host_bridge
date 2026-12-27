@@ -456,12 +456,12 @@ void btv_host_bridge_device_dead(uint32_t service, uint32_t handle,
 
 /* ---- 64-bit core interface additions ------------------------------- */
 
-/* USB adapters need no start-up beyond what open did. */
+/* Standard USB adapters are ready after open; AR3011 needs a boot upload. */
 int btv_host_bridge_boot(void)
 {
     if (selected_backend == BRIDGE_UART) return btv_uart_boot();
     if (selected_backend == BRIDGE_RO5) return btv_ro5_boot();
-    return selected_backend == BRIDGE_NATIVE && native_backend.opened ? 1 : -1;
+    return selected_backend == BRIDGE_NATIVE ? btv_native_usb_boot(&native_backend) : -1;
 }
 
 /* The core's notes ("[bt] a b" on the 64-bit build's HAL debug channel)

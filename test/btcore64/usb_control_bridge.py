@@ -12,7 +12,7 @@ def part(start, end):
 code = (part('static int bulk_output_kind(', 'static int service_connected(') +
         part('static btv_native_usb_ticket *find_ticket(', 'static int find_alternate(') +
         part('int btv_native_usb_control_supported(', 'static int poll_input(') +
-        part('int btv_native_usb_poll(', 'int btv_native_usb_cancel('))
+        part('int btv_native_usb_poll(', 'static void ath3k_release('))
 bridge = host[host.index('int btv_host_bridge_usb_control('):host.index('int btv_host_bridge_poll(')]
 pre = r'''
 #include "native_usb.h"

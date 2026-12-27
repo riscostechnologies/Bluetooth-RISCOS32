@@ -9,6 +9,7 @@
 #include <stdint.h>
 #include <usb_service.h>
 #include <host_bridge.h>
+#include <ath3k_boot.h>
 
 #define BTV_NATIVE_USB_TICKETS 24u
 #define BTV_NATIVE_USB_LINKS 4u
@@ -75,6 +76,11 @@ typedef struct btv_native_usb
     uint8_t removed;
     /* A timed-out control still owns its payload until USBDriver completes. */
     uint8_t quarantined;
+    /* The AR3011 boot interface disappears after its final firmware block. */
+    btv_ath3k_boot ath3k;
+    const uint8_t *ath3k_image;
+    uint32_t ath3k_ticket, ath3k_scan_at;
+    uint8_t ath3k_started, ath3k_bus;
 } btv_native_usb;
 
 /* Discovery copies provider-owned data before releasing every service record.
@@ -89,6 +95,8 @@ int btv_native_usb_has_exclusions(void);
 void btv_native_usb_reset_start_failures(void);
 int btv_native_usb_inspect(btv_native_usb *transport);
 int btv_native_usb_open(btv_native_usb *transport);
+/* 0 while starting, 1 when HCI is ready, -1 on failure. */
+int btv_native_usb_boot(btv_native_usb *transport);
 int btv_native_usb_voice(btv_native_usb *transport, uint8_t alternate);
 int btv_native_usb_submit(btv_native_usb *transport, unsigned int kind,
                           const uint8_t *data, uint32_t bytes,

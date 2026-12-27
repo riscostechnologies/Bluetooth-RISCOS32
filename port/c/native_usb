@@ -51,6 +51,11 @@
 #define USB_STATUS_RETRY 4u
 #define USB_STATUS_TIMEOUT 5u
 #define USB_STATUS_INACTIVE 6u
+#define ATH3K_CONTROL_KIND 9u
+
+/* Firmware ownership uses the module's existing bounded file reader. */
+extern const uint8_t *btm_firmware_load(const char *leaf, uint32_t *bytes);
+extern void btm_firmware_free(const uint8_t *data);
 
 static int bulk_output_kind(unsigned int kind)
 {
@@ -653,29 +658,31 @@ int btv_native_usb_inspect(btv_native_usb *transport)
     uint8_t *answer, *next, *record;
     uint8_t async_control;
     unsigned int size;
-    int found, valid;
+    int found, valid, best;
     if (transport == NULL || transport->opened || !btv_native_usb_reap(transport)) return 0;
     async_control = 0;
     if (!service_connected(&answer)) return 0;
     found = 0;
     valid = 1;
+    best = -1;
     while (answer != NULL)
     {
         memcpy(&next, answer, sizeof(next));
         record = answer + sizeof(next);
         size = (unsigned int)record[0] | ((unsigned int)record[1] << 8);
-        if (!async_control &&
-            btv_usb_service_decode(record, size, 0, &device) == BTV_USB_READY &&
+        if ((btv_usb_service_decode(record, size, 0, &device) == BTV_USB_READY ||
+             btv_usb_service_ar3011(record, size, &device) == BTV_USB_READY) &&
             !start_failed_name(device.name))
         {
             uint8_t candidate_async = (uint8_t)supports_async_control(device.name);
-            /* Keep the first adapter for diagnostics if none can run, but
-             * prefer one whose USBDriver can actually submit HCI commands. */
-            if (!found || candidate_async)
+            int rank = (candidate_async ? 4 : 0) + (device.bootloader ? 1 : 2);
+            /* Prefer a usable HCI radio, then a usable boot device. */
+            if (rank > best)
             {
                 selected = device;
                 async_control = candidate_async;
                 found = 1;
+                best = rank;
             }
         }
         if (!free_service_record(answer)) valid = 0;
@@ -697,6 +704,32 @@ static int open_selected(btv_native_usb *transport)
     if (transport == NULL || !transport->detected || transport->opened ||
         transport->removed)
         return 0;
+    if (transport->device.bootloader)
+    {
+        if (!btv_usb_stream_path(acl_out_path, sizeof(acl_out_path),
+                transport->device.name, 0, 0, 2, BTV_USB_STREAM_BULK,
+                STREAM_BUFFER_BYTES, 1)) return 0;
+        acl_out_handle = open_handle(acl_out_path, 1);
+        if (acl_out_handle == 0) return 0;
+        if (!devicefs_handle(transport->device.name, acl_out_handle, &owner,
+                             &acl_out_stream))
+        {
+            close_handle(acl_out_handle);
+            return 0;
+        }
+        transport->acl_out_handle = acl_out_handle;
+        transport->acl_out_stream = acl_out_stream;
+        transport->devicefs_handle = owner;
+        transport->ath3k_started = 0;
+        transport->ath3k_ticket = 0;
+        transport->ath3k_bus = transport->device.bus;
+        transport->close_phase = CLOSE_START;
+        transport->close_polls = 0;
+        transport->next_ticket = 0;
+        memset(transport->tickets, 0, sizeof(transport->tickets));
+        transport->opened = 1;
+        return 1;
+    }
     if (!btv_usb_stream_path(event_path, sizeof(event_path),
             transport->device.name, transport->device.endpoints.hci_interface, 0,
             (uint8_t)(transport->device.endpoints.event_in & 15u),
@@ -1224,6 +1257,155 @@ int btv_native_usb_poll(btv_native_usb *transport, uint32_t ticket_id,
     return finish_control_ticket(transport, ticket, completion, status, 0);
 }
 
+static void ath3k_release(btv_native_usb *transport)
+{
+    if (transport->ath3k_image != NULL) btm_firmware_free(transport->ath3k_image);
+    transport->ath3k_image = NULL;
+    transport->ath3k.image = NULL;
+}
+
+/* The original driver exposes completion status (but not actual length).
+ * For a vendor OUT setup, as with HCI command OUT, success confirms that
+ * the USB control transfer completed; its payload stays in the ticket. */
+static int ath3k_header_submit(btv_native_usb *transport, const uint8_t *data,
+                               uint32_t bytes, uint32_t *ticket_id)
+{
+    btv_native_usb_ticket *ticket;
+    uint32_t id;
+    if (bytes != BTV_ATH3K_HEADER_BYTES) return BTV_HOST_BRIDGE_INVALID;
+    ticket = new_ticket(transport, ATH3K_CONTROL_KIND, bytes, 0, &id);
+    if (ticket == NULL) return BTV_HOST_BRIDGE_BUSY;
+    memcpy(ticket->data, data, bytes);
+    if (!control_submit_words(&transport->device, ticket->data, 0x00000140u,
+                              bytes << 16, &ticket->control_status))
+    {
+        memset(ticket, 0, sizeof(*ticket));
+        return BTV_HOST_BRIDGE_IO_ERROR;
+    }
+    *ticket_id = id;
+    return BTV_HOST_BRIDGE_OK;
+}
+
+/* A boot identity and an operational identity do not share a USB address.
+ * Accept only one matching runtime device on the same bus; never guess when
+ * multiple candidates exist. Every service record is released. */
+static int ath3k_runtime(btv_native_usb *transport, btv_usb_device *selected)
+{
+    btv_usb_device device;
+    uint8_t *answer, *next, *record;
+    unsigned int count = 0;
+    int valid = 1;
+    if (!service_connected(&answer)) return 0;
+    while (answer != NULL)
+    {
+        unsigned int size;
+        memcpy(&next, answer, sizeof(next));
+        record = answer + sizeof(next);
+        size = (unsigned int)record[0] | ((unsigned int)record[1] << 8);
+        if (btv_usb_service_decode(record, size, 0, &device) == BTV_USB_READY &&
+            device.vendor == 0x0cf3 && device.product == 0x3005 &&
+            device.bus == transport->ath3k_bus && supports_async_control(device.name))
+        {
+            *selected = device;
+            ++count;
+        }
+        if (!free_service_record(answer)) valid = 0;
+        answer = next;
+    }
+    if (!valid) return 0;
+    return count == 1 ? 1 : count > 1 ? -1 : 0;
+}
+
+int btv_native_usb_boot(btv_native_usb *transport)
+{
+    /* A completion includes a 4 KiB buffer and cannot live on the SVC stack. */
+    static btv_host_bridge_completion completion;
+    const uint8_t *data;
+    uint32_t bytes, now, ticket;
+    int result;
+    if (transport == NULL || !transport->opened) return -1;
+    if (!transport->device.bootloader) return transport->removed ? -1 : 1;
+    now = centiseconds() * 10u;
+    if (!transport->ath3k_started)
+    {
+        if (transport->removed) return -1;
+        bytes = 0;
+        transport->ath3k_image = btm_firmware_load("ath3k_1", &bytes);
+        if (!btv_ath3k_start(&transport->ath3k, transport->ath3k_image, bytes, now))
+        {
+            ath3k_release(transport);
+            btv_host_bridge_note("AR3011:", "firmware missing or invalid");
+            return -1;
+        }
+        transport->ath3k_started = 1;
+        btv_host_bridge_note("AR3011:", "loading firmware");
+    }
+    if (transport->removed && transport->ath3k.phase != BTV_ATH3K_WAIT_RETURN)
+    {
+        if (transport->ath3k.phase == BTV_ATH3K_BULK && transport->ath3k.pending)
+        {
+            btv_native_usb_ticket *pending = find_ticket(transport, transport->ath3k_ticket);
+            /* A queued final block is not evidence that it was submitted. */
+            if (pending == NULL || pending->used != transport->ath3k.pending_bytes)
+                return -1;
+        }
+        if (!btv_ath3k_removed(&transport->ath3k, now)) return -1;
+        ath3k_release(transport);
+        transport->ath3k_ticket = 0;
+        transport->ath3k_scan_at = now;
+    }
+    result = btv_ath3k_next(&transport->ath3k, now, &data, &bytes);
+    if (result < 0) { ath3k_release(transport); return -1; }
+    if (transport->ath3k.phase == BTV_ATH3K_WAIT_RETURN)
+    {
+        btv_usb_device found, old;
+        if ((int32_t)(now - transport->ath3k_scan_at) < 0) return 0;
+        transport->ath3k_scan_at = now + 200u;
+        result = ath3k_runtime(transport, &found);
+        if (result < 0)
+        {
+            btv_host_bridge_note("AR3011:", "ambiguous re-enumeration");
+            return -1;
+        }
+        if (result == 0) return 0;
+        old = transport->device;
+        transport->device = found;
+        transport->detected = 1; transport->removed = 0; transport->opened = 0;
+        if (!open_selected(transport))
+        {
+            transport->device = old;
+            transport->detected = 0; transport->removed = 1; transport->opened = 1;
+            return 0;
+        }
+        (void)btv_ath3k_returned(&transport->ath3k);
+        btv_host_bridge_note("AR3011:", "firmware loaded; HCI radio opened");
+        return 1;
+    }
+    if (transport->ath3k_ticket != 0)
+    {
+        result = btv_native_usb_poll(transport, transport->ath3k_ticket, &completion);
+        if (result == BTV_HOST_BRIDGE_PENDING) return 0;
+        transport->ath3k_ticket = 0;
+        if (result != BTV_HOST_BRIDGE_OK ||
+            !btv_ath3k_complete(&transport->ath3k, completion.error == 0,
+                                completion.bytes, now))
+        { ath3k_release(transport); return -1; }
+        return 0;
+    }
+    if (result == 0) return 0;
+    ticket = 0;
+    result = transport->ath3k.phase == BTV_ATH3K_HEADER ?
+             ath3k_header_submit(transport, data, bytes, &ticket) :
+             btv_native_usb_submit(transport, BTV_HOST_BRIDGE_FIRMWARE_OUT,
+                                   data, bytes, 0, &ticket);
+    if (result == BTV_HOST_BRIDGE_BUSY) return 0;
+    if (result != BTV_HOST_BRIDGE_OK || ticket == 0 ||
+        !btv_ath3k_sent(&transport->ath3k, bytes, now))
+    { ath3k_release(transport); return -1; }
+    transport->ath3k_ticket = ticket;
+    return 0;
+}
+
 int btv_native_usb_cancel(btv_native_usb *transport, uint32_t ticket_id)
 {
     btv_native_usb_ticket *ticket;
@@ -1355,6 +1537,7 @@ int btv_native_usb_close(btv_native_usb *transport)
     int active, close_error = BTV_HOST_BRIDGE_OK;
     if (transport == NULL || !transport->opened)
         return BTV_HOST_BRIDGE_INVALID;
+    ath3k_release(transport);
     /* A failed owner stops polling, so close reclaims its tickets. Stream
      * tickets have no request inside USBDriver - their bytes stay in the
      * DeviceFS buffer that closing the handle discards. A control request

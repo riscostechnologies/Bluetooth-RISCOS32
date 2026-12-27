@@ -1,5 +1,14 @@
 # BluetoothVoice changes
 
+## Development build 1.38 (27 Dec 2026)
+
+* Add experimental Atheros AR3011 boot-only USB discovery and firmware
+  upload, with the unmodified redistributable firmware and its licence.
+* Check the exact image and boot interface, handle removal and wait for one
+  matching runtime adapter on the same bus before starting Bluetooth.
+* Host simulations cover complete uploads, premature unplug, failures,
+  timeouts and ambiguous re-enumeration. Physical hardware testing is needed.
+
 ## Development build 1.37 (27 Dec 2026)
 
 * Discover Low Energy Battery Level characteristics and their descriptors
