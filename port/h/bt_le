@@ -31,7 +31,8 @@ enum btp_le_state
     BTP_LE_MAP,              /* reading the Report Map */
     BTP_LE_SUBSCRIBING,
     BTP_LE_READY,
-    BTP_LE_FAILED
+    BTP_LE_FAILED,
+    BTP_LE_MTU               /* optional ATT exchange before discovery */
 };
 
 enum btp_smp_step
@@ -84,6 +85,8 @@ typedef struct btp_le
     uint8_t ltk[16], ediv[2], rand[8], irk[16], identity[7];
     /* GATT. */
     uint16_t service_start, service_end, cursor;
+    uint16_t att_mtu, waiting_mtu;
+    uint8_t mtu_done, mtu_pending, mtu_cached, mtu_peer_done;
     btp_le_characteristic chars[BTP_LE_MAX_CHARS];
     uint8_t char_count, descriptor_index, subscribe_index;
     uint8_t waiting_opcode, reading_reference, report_mode, drop, secure_retries, encrypted, keys_sent, from_cache;

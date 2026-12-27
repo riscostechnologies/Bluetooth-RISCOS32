@@ -1,7 +1,7 @@
 # Bluetooth for RISC OS (32-bit)
 
 A Bluetooth host stack for 32-bit RISC OS 5 that works through a USB
-Bluetooth adapter or supported built-in radios. Version 1.33 (development).
+Bluetooth adapter or supported built-in radios. Version 1.34 (development).
 
 - **Audio:** plays the computer's sound through Bluetooth speakers and
   headphones (A2DP, SBC).
@@ -158,6 +158,14 @@ Short keyboard reports leave incomplete key or modifier groups unchanged;
 complete groups can still update. Partially received pointer axes produce no
 movement. These behaviors have host simulations for classic and Low Energy
 input and have not yet been verified on physical hardware.
+
+Low Energy connections negotiate an ATT MTU up to 517 bytes before HID
+discovery or cached reconnection. This allows longer input notifications and
+larger Report Map reads when the device supports them. Devices that decline
+the exchange continue with the 23-byte default; an unanswered transaction
+times out as described by the [Bluetooth ATT specification](https://www.bluetooth.com/wp-content/uploads/Files/Specification/HTML/Core-54/out/en/host/attribute-protocol--att-.html).
+Host simulations cover long, fragmented reports and reconnection;
+physical-device testing is still needed.
 
 Short consumer-control and game-controller reports similarly leave the
 incomplete group unchanged, avoiding false key releases or stick movement.

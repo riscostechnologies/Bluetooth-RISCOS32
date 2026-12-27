@@ -14,7 +14,7 @@
  *   - Refusals: a bad confirm, a bad DHKey check, a public key that is not
  *     on the curve.
  *   - GATT: the HID service, its Report characteristics with their Report
- *     References, the Report Map read in 22-octet pieces, report mode chosen,
+ *     References, the Report Map read in negotiated pieces, report mode chosen,
  *     only the input the map wants subscribed (the HID++ reports are not),
  *     notifications decoded into pointer movement and buttons.
  *   - Reconnection: the stored key re-encrypts with no pairing; a device that
@@ -167,7 +167,7 @@ static void push_acl(uint16_t cid, const uint8_t *data, unsigned int n)
 	struct pkt *p = &aclq[at++ % 128];
 
 	p->b[0] = HANDLE & 0xff; p->b[1] = 0x20 | (HANDLE >> 8);
-	p->b[2] = (uint8_t)(n + 4); p->b[3] = 0;
+	p->b[2] = (uint8_t)(n + 4); p->b[3] = (uint8_t)((n + 4) >> 8);
 	p->b[4] = (uint8_t)n; p->b[5] = (uint8_t)(n >> 8);
 	p->b[6] = (uint8_t)cid; p->b[7] = (uint8_t)(cid >> 8);
 	memcpy(p->b + 8, data, n);
@@ -538,11 +538,24 @@ static const struct attr db[] = {
 #define H_BATTERY_CCCD 0x0043
 static unsigned int bas_present, bas_level = 77;
 
+/* A large input report: 496 bytes of unrelated data before a standard
+ * eight-byte keyboard report. This exercises the negotiated ATT limit and
+ * HCI ACL reassembly rather than just the report parser. */
+static const uint8_t wide_keyboard_map[] = {
+    0x05,0x01,0x09,0x06,0xa1,0x01,0x85,0x01,
+    0x75,0x08,0x96,0xf0,0x01,0x81,0x01,
+    0x05,0x07,0x19,0xe0,0x29,0xe7,0x15,0,0x25,1,
+    0x75,1,0x95,8,0x81,2,0x95,1,0x75,8,0x81,1,
+    0x05,7,0x19,0,0x2a,0xff,0,0x15,0,0x26,0xff,0,
+    0x95,6,0x75,8,0x81,0,0xc0
+};
+static uint8_t long_keyboard_map[520 + sizeof wide_keyboard_map];
 static const uint8_t *cur_map = mouse_map;
 static unsigned int cur_map_len = sizeof mouse_map;
 static unsigned int blob_reads, cccd_writes, cccd_handles[8], protocol_writes;
 static uint8_t protocol_value;
 static unsigned int fail_map_read, cccd_error_once;
+static unsigned int peer_mtu, negotiated_mtu, mtu_requests, mtu_responses, mtu_mode;
 
 static void att_reply(const uint8_t *d, unsigned int n) { push_acl(4, d, n); }
 
@@ -554,11 +567,28 @@ static void att_error(uint8_t op, uint16_t handle, uint8_t code)
 
 static void att_from_host(const uint8_t *p, unsigned int n)
 {
-	uint8_t r[23];
+	uint8_t r[517];
 	unsigned int i, len;
 	uint16_t a, b, h, off;
 
 	switch (p[0]) {
+	case 0x02:                                /* Exchange MTU */
+		mtu_requests++;
+		if (mtu_mode == 2) break;            /* silent device */
+		if (mtu_mode == 1) { att_error(0x02, 0, 0x06); break; }
+		negotiated_mtu = peer_mtu < 23 ? 23 : peer_mtu < 517 ? peer_mtu : 517;
+		if (mtu_mode == 3 || mtu_mode == 4) {
+			uint8_t request[] = {0x02, (uint8_t)peer_mtu, (uint8_t)(peer_mtu >> 8)};
+			att_reply(request, 3);
+		}
+		if (mtu_mode == 4) { att_error(0x02, 0, 0x06); break; }
+		if (mtu_mode == 5) att_error(0x04, 1, 0x0a); /* unrelated */
+		r[0] = 0x03; r[1] = (uint8_t)peer_mtu; r[2] = (uint8_t)(peer_mtu >> 8);
+		att_reply(r, 3);
+		break;
+	case 0x03:                                /* response to peer request */
+		mtu_responses++;
+		break;
 	case 0x06:                                /* Find By Type Value */
 		if (p[5] == 0x00 && p[6] == 0x28 && p[7] == 0x12 && p[8] == 0x18) {
 			r[0] = 0x07; r[1] = HID_FIRST; r[2] = 0; r[3] = HID_LAST; r[4] = 0;
@@ -572,7 +602,7 @@ static void att_from_host(const uint8_t *p, unsigned int n)
 	case 0x08:                                /* Read By Type (declarations) */
 		a = (uint16_t)(p[1] | p[2] << 8); b = (uint16_t)(p[3] | p[4] << 8);
 		r[0] = 0x09; r[1] = 7; len = 2;
-		for (i = 0; i < DB_COUNT && len + 7 <= 23; i++)
+		for (i = 0; i < DB_COUNT && len + 7 <= negotiated_mtu; i++)
 			if (db[i].uuid == 0x2803 && db[i].handle >= a && db[i].handle <= b) {
 				r[len++] = (uint8_t)db[i].handle; r[len++] = (uint8_t)(db[i].handle >> 8);
 				memcpy(r + len, db[i].value, 5); len += 5;
@@ -582,7 +612,7 @@ static void att_from_host(const uint8_t *p, unsigned int n)
 	case 0x04:                                /* Find Information */
 		a = (uint16_t)(p[1] | p[2] << 8); b = (uint16_t)(p[3] | p[4] << 8);
 		r[0] = 0x05; r[1] = 1; len = 2;
-		for (i = 0; i < DB_COUNT && len + 4 <= 23; i++)
+		for (i = 0; i < DB_COUNT && len + 4 <= negotiated_mtu; i++)
 			if (db[i].uuid != 0x2803 && db[i].handle >= a && db[i].handle <= b) {
 				r[len++] = (uint8_t)db[i].handle; r[len++] = (uint8_t)(db[i].handle >> 8);
 				r[len++] = (uint8_t)db[i].uuid; r[len++] = (uint8_t)(db[i].uuid >> 8);
@@ -597,7 +627,7 @@ static void att_from_host(const uint8_t *p, unsigned int n)
 			if (p[0] == 0x0c) blob_reads++;
 			if (off > cur_map_len) { att_error(p[0], h, 0x07); break; }
 			len = cur_map_len - off;
-			if (len > 22) len = 22;
+			if (len > negotiated_mtu - 1) len = negotiated_mtu - 1;
 			r[0] = p[0] == 0x0c ? 0x0d : 0x0b;
 			memcpy(r + 1, cur_map + off, len);
 			att_reply(r, len + 1);
@@ -616,7 +646,8 @@ static void att_from_host(const uint8_t *p, unsigned int n)
                     else if (h == 0x0030) r[1] = 2;
                     else if (h == 0x0037) r[1] = 3;
                 }
-                if (cur_map == keyboard_map && h == 0x002c) r[1] = 1;
+                if ((cur_map == keyboard_map || cur_map == wide_keyboard_map ||
+                     cur_map == long_keyboard_map) && h == 0x002c) r[1] = 1;
 				att_reply(r, 3);
 				return;
 			}
@@ -656,11 +687,35 @@ static void from_host(const uint8_t *acl, unsigned int n)
 
 static void notify(uint16_t handle, const uint8_t *d, unsigned int n)
 {
-	uint8_t r[24];
+	uint8_t r[517];
 
 	r[0] = 0x1b; r[1] = (uint8_t)handle; r[2] = (uint8_t)(handle >> 8);
 	memcpy(r + 3, d, n);
 	push_acl(4, r, n + 3);
+}
+
+/* Split a notification across controller ACL packets, as a 27-byte LE
+ * controller must when the ATT MTU is larger than the HCI data length. */
+static void notify_fragmented(uint16_t handle, const uint8_t *data, unsigned int n)
+{
+    uint8_t pdu[521];
+    unsigned int total = n + 7, offset = 0;
+    if (total > sizeof pdu) return;
+    pdu[0] = (uint8_t)(n + 3); pdu[1] = (uint8_t)((n + 3) >> 8);
+    pdu[2] = 4; pdu[3] = 0; pdu[4] = 0x1b;
+    pdu[5] = (uint8_t)handle; pdu[6] = (uint8_t)(handle >> 8);
+    memcpy(pdu + 7, data, n);
+    while (offset < total) {
+        unsigned int chunk = total - offset;
+        struct pkt *packet = &aclq[at++ % 128];
+        if (chunk > 27) chunk = 27;
+        packet->b[0] = HANDLE & 0xff;
+        packet->b[1] = (uint8_t)((offset ? 0x10 : 0x20) | (HANDLE >> 8));
+        packet->b[2] = (uint8_t)chunk; packet->b[3] = 0;
+        memcpy(packet->b + 4, pdu + offset, chunk);
+        packet->n = chunk + 4;
+        offset += chunk;
+    }
 }
 
 /* ------------------------------------------------ the checks */
@@ -677,6 +732,7 @@ static void reset_world(void)
 	pairing_requests = pairing_failed_seen = pk_seen = nonces_seen = confirms_seen = 0;
 	blob_reads = cccd_writes = protocol_writes = 0;
 	fail_map_read = 0;
+	peer_mtu = negotiated_mtu = 23; mtu_requests = mtu_responses = mtu_mode = 0;
 	cur_map = mouse_map; cur_map_len = sizeof mouse_map;
 	consumer_presses = consumer_deliveries = pad_deliveries = pad_detaches = 0;
 	bas_present = 0; bas_level = 77;
@@ -799,6 +855,77 @@ static void short_keyboard_over_le(void)
     CHECK("complete LE key-up releases held keys",!captured_keyboard[BTV_KEY_LetterA] &&
           !captured_keyboard[BTV_KEY_LetterB] && captured_releases==3);
     capture_keyboard_state=0;
+}
+
+static void negotiated_mtu_over_le(void)
+{
+    uint8_t report[504] = {0};
+    uint8_t drop[6] = { 0x05, 4, 0, HANDLE & 0xff, HANDLE >> 8, 0x13 };
+    unsigned i;
+    for (i=0; i<520; i+=2) { long_keyboard_map[i]=0x05; long_keyboard_map[i+1]=1; }
+    memcpy(long_keyboard_map+520,wide_keyboard_map,sizeof wide_keyboard_map);
+    reset_world(); scenario=JUST_WORKS; peer_mtu=517;
+    cur_map=long_keyboard_map; cur_map_len=sizeof long_keyboard_map;
+    connect_and_drive();
+    CHECK("maximum ATT MTU and long report map are handled before HID discovery",
+          le()->state==BTP_LE_READY && le()->att_mtu==517 && mtu_requests==1 && blob_reads==1);
+    report[496]=2; report[498]=4;
+    notify_fragmented(H_MOUSE_IN, report, sizeof report);
+    pump(100);
+    CHECK("long fragmented LE report reaches keyboard decoding",
+          kb_reports==1 && last_kb[0]==2 && (last_key_bits[0] & 0x10u));
+    push_event(drop, sizeof drop); pump(10);
+    mtu_requests=blob_reads=cccd_writes=0; identity_sent=1;
+    (void)btc_connect(&core,PEER,1,PEER_TYPE,BTC_PROFILE_LE_HID);
+    drive(1500);
+    CHECK("cached reconnect negotiates a new MTU without rediscovery",
+          le()->state==BTP_LE_READY && le()->from_cache && le()->att_mtu==517 &&
+          mtu_requests==1 && blob_reads==0 && cccd_writes==1);
+
+    reset_world(); scenario=JUST_WORKS; peer_mtu=100; connect_and_drive();
+    CHECK("smaller peer MTU bounds report-map reads",
+          le()->state==BTP_LE_READY && le()->att_mtu==100 &&
+          blob_reads==cur_map_len/99u && mtu_requests==1);
+
+    for(i=3;i<=4;++i) {
+        reset_world(); scenario=JUST_WORKS; peer_mtu=100; mtu_mode=i; connect_and_drive();
+        CHECK("overlapping peer exchanges preserve the negotiated MTU",
+              le()->state==BTP_LE_READY && le()->att_mtu==100 &&
+              mtu_responses==1 && mtu_requests==1);
+    }
+    reset_world(); scenario=JUST_WORKS; peer_mtu=100; mtu_mode=5; connect_and_drive();
+    CHECK("unrelated ATT error cannot bypass MTU negotiation",
+          le()->state==BTP_LE_READY && le()->att_mtu==100 && mtu_requests==1);
+
+    for(i=0;i<3;++i) {
+        reset_world(); scenario=JUST_WORKS;
+        if(i==1) peer_mtu=10;
+        if(i==2) mtu_mode=1;
+        connect_and_drive();
+        CHECK("default, invalid and refused MTU use 23-byte compatibility",
+              le()->state==BTP_LE_READY && le()->att_mtu==23 &&
+              mtu_requests==1 && blob_reads>=5);
+    }
+
+    reset_world(); scenario=JUST_WORKS; mtu_mode=2;
+    identity_sent=0;
+    (void)btc_connect(&core,PEER,1,PEER_TYPE,BTC_PROFILE_LE_HID);
+    drive(4000);
+    CHECK("silent MTU transaction times out without issuing discovery",
+          le()->state==BTP_LE_FAILED && mtu_requests==1 && blob_reads==0 && cccd_writes==0);
+
+    reset_world(); scenario=JUST_WORKS; peer_mtu=negotiated_mtu=100;
+    identity_sent=0;
+    (void)btc_connect(&core,PEER,1,PEER_TYPE,BTC_PROFILE_LE_HID);
+    for(i=0;i<100 && !le()->active;++i) pump(1);
+    if(le()->active) {
+        const uint8_t request[]={0x02,100,0};
+        push_acl(4,request,sizeof request);
+    }
+    drive(2500);
+    CHECK("peer-initiated MTU exchange is used without a second request",
+          le()->state==BTP_LE_READY && le()->att_mtu==100 &&
+          mtu_responses==1 && mtu_requests==0);
 }
 
 static void just_works(void)
@@ -1569,6 +1696,7 @@ int main(void)
 	fast_reconnect();
 	split_pointer_over_le();
 	short_keyboard_over_le();
+	negotiated_mtu_over_le();
 	passkey();
 	refusals();
 	extras_over_le();

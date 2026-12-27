@@ -1,5 +1,15 @@
 # BluetoothVoice changes
 
+## Development build 1.34 (27 Dec 2026)
+
+* Negotiate Low Energy ATT MTUs up to 517 bytes before HID discovery or
+  cached reconnection. Report Map reads use the negotiated size, and larger
+  HID notifications can pass through ACL fragmentation and reassembly.
+* Use the 23-byte default when an exchange is declined or invalid, handle
+  peer-initiated and overlapping exchanges, and stop on transaction timeout.
+* Host simulations cover long Report Maps, a fragmented 504-byte keyboard
+  report, default-size devices and reconnects. Physical testing is pending.
+
 ## Development build 1.33 (26 Dec 2026)
 
 * Extend the experimental MediaTek identity gate to ten documented MT7921

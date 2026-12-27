@@ -86,10 +86,10 @@
 #define UUID_CCCD 0x2902u
 #define UUID_REPORT_REFERENCE 0x2908u
 
-/* A Report Map is read in 22-octet pieces (the default ATT MTU is 23); no
- * descriptor of a mouse or keyboard comes near this. */
+/* Report Maps are streamed and bounded independently of the ATT MTU. */
 #define MAP_LIMIT 1536u
 #define ATT_DEFAULT_MTU 23u
+#define ATT_LOCAL_MTU 517u
 #define UUID_BOOT_KEYBOARD_IN 0x2a22u
 #define UUID_BOOT_KEYBOARD_OUT 0x2a32u
 #define UUID_BOOT_MOUSE_IN 0x2a33u
@@ -219,7 +219,10 @@ static void att_send(btc_core *core, btp_le *l, const uint8_t *data,
 {
     if (data[0] != ATT_WRITE_COMMAND && data[0] != ATT_CONFIRM &&
         (data[0] & 1u) == 0)
+    {
         l->waiting_opcode = data[0];
+        l->waiting_mtu = l->att_mtu;
+    }
     (void)btc_le_send(core, l->link, CID_ATT, data, bytes);
 }
 
@@ -925,6 +928,7 @@ void btp_le_encryption(btc_core *core, uint8_t link, uint8_t status)
 
 /* Called by the core once the link is encrypted. */
 static void use_cache(btc_core *core, btp_le *l, btc_key *key);
+static void start_mtu(btc_core *core, btp_le *l, int cached);
 
 void btp_le_secured(btc_core *core, uint8_t link)
 {
@@ -962,6 +966,11 @@ void btp_le_secured(btc_core *core, uint8_t link)
 static void begin_gatt(btc_core *core, btp_le *l)
 {
     uint8_t p[9];
+    if (!l->mtu_done)
+    {
+        start_mtu(core, l, 0);
+        return;
+    }
     l->char_count = 0;
     l->protocol_mode = l->keyboard_in = l->keyboard_out = l->mouse_in = 0;
     l->map_value = l->map_offset = 0;
@@ -1127,10 +1136,16 @@ static void map_piece(btc_core *core, btp_le *l, const uint8_t *p,
                       size_t bytes)
 {
     size_t length = bytes - 1u;
+    uint16_t mtu = l->waiting_mtu ? l->waiting_mtu : ATT_DEFAULT_MTU;
+    if (length > (size_t)mtu - 1u)
+    {
+        fail(core, l, 0x23);
+        return;
+    }
     btv_hid_map_feed(&l->map, p + 1, length);
     btv_hid_extras_feed(&l->extras, &l->xparser, p + 1, length);
     l->map_offset = (uint16_t)(l->map_offset + length);
-    if (length >= ATT_DEFAULT_MTU - 1u && l->map_offset < MAP_LIMIT)
+    if (length >= (size_t)mtu - 1u && l->map_offset < MAP_LIMIT)
     {
         map_read(core, l);
         return;
@@ -1334,6 +1349,11 @@ static void save_cache(btc_core *core, btp_le *l)
 static void use_cache(btc_core *core, btp_le *l, btc_key *key)
 {
     unsigned int i;
+    if (!l->mtu_done)
+    {
+        start_mtu(core, l, 1);
+        return;
+    }
     l->char_count = 0;
     l->protocol_mode = key->gatt.protocol_mode;
     l->keyboard_out = key->gatt.keyboard_out;
@@ -1367,6 +1387,46 @@ static void use_cache(btc_core *core, btp_le *l, btc_key *key)
     subscribe_next(core, l);
 }
 
+/* ATT permits one local MTU request per connection. Do not start another
+ * request until it has completed; a rejected exchange uses the default. */
+static void try_mtu(btc_core *core, btp_le *l)
+{
+    uint8_t p[3];
+    if (l->mtu_pending) return;
+    p[0] = ATT_MTU_REQUEST;
+    write16(p + 1, ATT_LOCAL_MTU);
+    if (btc_le_send(core, l->link, CID_ATT, p, sizeof p) == 1)
+    {
+        l->mtu_pending = 1;
+        l->waiting_opcode = ATT_MTU_REQUEST;
+    }
+}
+
+static void start_mtu(btc_core *core, btp_le *l, int cached)
+{
+    l->mtu_cached = (uint8_t)(cached != 0);
+    step(l, BTP_LE_MTU, core->now);
+    try_mtu(core, l);
+}
+
+static void finish_mtu(btc_core *core, btp_le *l, uint16_t peer)
+{
+    btc_key *key;
+    uint16_t mtu = peer < ATT_DEFAULT_MTU ? ATT_DEFAULT_MTU :
+                   peer < ATT_LOCAL_MTU ? peer : ATT_LOCAL_MTU;
+    if (l->mtu_peer_done && l->att_mtu < mtu) mtu = l->att_mtu;
+    l->att_mtu = mtu;
+    l->mtu_pending = 0;
+    l->mtu_done = 1;
+    l->waiting_opcode = 0;
+    btc_note("LE ATT MTU", mtu);
+    key = l->mtu_cached ? key_for(core, core->links[l->link].address) : NULL;
+    if (key != NULL && key->gatt.valid)
+        use_cache(core, l, key);
+    else
+        begin_gatt(core, l);
+}
+
 static void att_error(btc_core *core, btp_le *l, const uint8_t *p,
                       size_t bytes)
 {
@@ -1374,6 +1434,12 @@ static void att_error(btc_core *core, btp_le *l, const uint8_t *p,
     if (bytes < 5) return;
     request = p[1];
     code = p[4];
+    if (request == ATT_MTU_REQUEST && l->state == BTP_LE_MTU && l->mtu_pending)
+    {
+        finish_mtu(core, l, l->mtu_peer_done ? l->att_mtu : ATT_DEFAULT_MTU);
+        return;
+    }
+    if (l->state == BTP_LE_MTU) return; /* unrelated response */
     l->waiting_opcode = 0;
     if (l->from_cache && code != 0x05 && code != 0x0f &&
         l->state == BTP_LE_SUBSCRIBING)
@@ -1573,9 +1639,22 @@ static void att_server(btc_core *core, btp_le *l, const uint8_t *p,
     uint8_t reply[5];
     if (p[0] == ATT_MTU_REQUEST && bytes >= 3)
     {
+        uint16_t peer = read16(p + 1);
         reply[0] = ATT_MTU_RESPONSE;
-        write16(reply + 1, 23);
-        (void)btc_le_send(core, l->link, CID_ATT, reply, 3);
+        write16(reply + 1, ATT_LOCAL_MTU);
+        if (btc_le_send(core, l->link, CID_ATT, reply, 3) == 1)
+        {
+            uint16_t mtu = peer < ATT_DEFAULT_MTU ? ATT_DEFAULT_MTU :
+                           peer < ATT_LOCAL_MTU ? peer : ATT_LOCAL_MTU;
+            if (l->mtu_done && l->att_mtu < mtu) mtu = l->att_mtu;
+            l->att_mtu = mtu;
+            l->mtu_peer_done = 1;
+            if (!l->mtu_pending)
+            {
+                if (l->state == BTP_LE_MTU) finish_mtu(core, l, mtu);
+                else l->mtu_done = 1;
+            }
+        }
         return;
     }
     reply[0] = ATT_ERROR;
@@ -1596,6 +1675,10 @@ static void att_data(btc_core *core, btp_le *l, const uint8_t *p,
     if (bat_data(core, l, p, bytes)) return;
     switch (p[0])
     {
+    case ATT_MTU_RESPONSE:
+        if (bytes == 3 && l->state == BTP_LE_MTU && l->mtu_pending)
+            finish_mtu(core, l, read16(p + 1));
+        return;
     case ATT_ERROR: att_error(core, l, p, bytes); return;
     case ATT_NOTIFY: notification(core, l, p, bytes); return;
     case ATT_INDICATE:
@@ -1715,6 +1798,7 @@ void btp_le_init(btc_core *core, uint8_t link)
     if (l == 0) return;
     memset(l, 0, sizeof(*l));
     l->link = link;
+    l->att_mtu = ATT_DEFAULT_MTU;
     btv_hid_keyboard_init(&l->kb);
     btv_hid_mouse_init(&l->pointer);
     btv_hid_pad_init(&l->pad);
@@ -1831,6 +1915,8 @@ void btp_le_pump(btc_core *core)
             core->links[index].le)
             connecting = 1;
         if (!l->active) continue;
+        if (l->state == BTP_LE_MTU && !l->mtu_pending)
+            try_mtu(core, l);
         if (l->drop && (int32_t)(core->now - l->drop_at) >= 0)
         {
             l->drop = 0;
