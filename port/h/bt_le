@@ -65,7 +65,7 @@ typedef struct btp_sc
 
 typedef struct btp_le_characteristic
 {
-    uint16_t declaration, value, uuid, cccd, reference;
+    uint16_t declaration, value, uuid, cccd, reference, end;
     uint8_t properties;
     uint8_t report_id, report_type;   /* from the Report Reference: 1 input,
                                          2 output, 3 feature */

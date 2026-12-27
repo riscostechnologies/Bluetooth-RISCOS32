@@ -1,7 +1,7 @@
 # Bluetooth for RISC OS (32-bit)
 
 A Bluetooth host stack for 32-bit RISC OS 5 that works through a USB
-Bluetooth adapter or supported built-in radios. Version 1.34 (development).
+Bluetooth adapter or supported built-in radios. Version 1.35 (development).
 
 - **Audio:** plays the computer's sound through Bluetooth speakers and
   headphones (A2DP, SBC).
@@ -184,6 +184,13 @@ caches remain usable. Controller layouts with a misread unsigned range are
 also refreshed without removing the bond. A keyboard offering both an array and
 a bitmap, or media keys omitted from an older cached layout, may need to be
 re-paired before that layout is read again.
+
+Low Energy devices with more than four input report characteristics are
+rediscovered on reconnect, so no report is lost from a partially saved cache.
+Older ambiguous caches are refreshed without removing the bond. Discovery
+also skips unrelated characteristics while retaining the boundaries needed
+to find each HID report's descriptors. These paths have host simulations;
+physical-device testing is pending.
 
 If an adapter is detected but does not start, double-click `BTReport` inside
 the installed `!Bluetooth` and send the resulting report. When the

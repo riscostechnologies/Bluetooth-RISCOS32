@@ -1,5 +1,17 @@
 # BluetoothVoice changes
 
+## Development build 1.35 (27 Dec 2026)
+
+* Preserve all Low Energy input reports on reconnect. Devices with more than
+  four inputs rediscover their layout instead of saving a truncated cache;
+  ambiguous older caches refresh without discarding the bond. Complete new
+  four-report caches and compatible smaller older caches reconnect quickly.
+* HID discovery ignores unrelated characteristics without losing descriptor
+  boundaries, including boundaries set by 128-bit UUIDs. Too many relevant
+  characteristics fail explicitly instead of binding the wrong descriptors.
+* Host simulations cover multi-report reconnects, old cache migration and
+  long characteristic lists. Physical-device testing remains outstanding.
+
 ## Development build 1.34 (27 Dec 2026)
 
 * Negotiate Low Energy ATT MTUs up to 517 bytes before HID discovery or

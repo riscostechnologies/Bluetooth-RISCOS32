@@ -507,10 +507,14 @@ static const uint8_t v_decl_r1[] = { 0x12, 0x2a, 0x00, 0x4d, 0x2a };   /* read, 
 static const uint8_t v_decl_r2[] = { 0x1e, 0x2e, 0x00, 0x4d, 0x2a };
 static const uint8_t v_decl_r3[] = { 0x0e, 0x32, 0x00, 0x4d, 0x2a };   /* output */
 static const uint8_t v_decl_r4[] = { 0x1e, 0x35, 0x00, 0x4d, 0x2a };
+static const uint8_t v_decl_r5[] = { 0x12, 0x39, 0x00, 0x4d, 0x2a };
+static const uint8_t v_decl_r6[] = { 0x12, 0x3d, 0x00, 0x4d, 0x2a };
 static const uint8_t v_ref_mouse[] = { 0x02, 0x01 };    /* id 2, input */
 static const uint8_t v_ref_in10[] = { 0x10, 0x01 };
 static const uint8_t v_ref_out10[] = { 0x10, 0x02 };
 static const uint8_t v_ref_in11[] = { 0x11, 0x01 };
+static const uint8_t v_ref_in4[] = { 0x04, 0x01 };
+static const uint8_t v_ref_in5[] = { 0x05, 0x01 };
 static const uint8_t v_decl_bat[] = { 0x12, 0x42, 0x00, 0x19, 0x2a };   /* Battery Level: read, notify */
 
 /* Characteristic declarations (0x2803) and descriptors, in handle order. */
@@ -523,10 +527,18 @@ static const struct attr db[] = {
 	{ 0x002d, 0x2803, v_decl_r2, 5 }, { 0x002f, 0x2902, 0, 0 }, { 0x0030, 0x2908, v_ref_in10, 2 },
 	{ 0x0031, 0x2803, v_decl_r3, 5 }, { 0x0033, 0x2908, v_ref_out10, 2 },
 	{ 0x0034, 0x2803, v_decl_r4, 5 }, { 0x0036, 0x2902, 0, 0 }, { 0x0037, 0x2908, v_ref_in11, 2 },
+	{ 0x0038, 0x2803, v_decl_r5, 5 }, { 0x003a, 0x2902, 0, 0 }, { 0x003b, 0x2908, v_ref_in4, 2 },
+	{ 0x003c, 0x2803, v_decl_r6, 5 }, { 0x003e, 0x2902, 0, 0 }, { 0x003f, 0x2908, v_ref_in5, 2 },
 	/* The Battery Service, 0x0040 to 0x0043, when the scenario has one. */
 	{ 0x0041, 0x2803, v_decl_bat, 5 }, { 0x0043, 0x2902, 0, 0 },
 };
 #define DB_COUNT (sizeof db / sizeof db[0])
+static struct attr large_db[48];
+static uint8_t filler_decl[30][5];
+static const uint8_t long_uuid_decl[19] = { 0x02,0x2e,0 };
+static const uint8_t late_report_decl[5] = { 0x12,0x71,0,0x4d,0x2a };
+static const uint8_t late_report_ref[2] = { 2,1 };
+static unsigned int large_db_used;
 #define HID_FIRST 0x0020
 #define HID_LAST 0x0037
 #define H_MAP 0x0024
@@ -550,12 +562,15 @@ static const uint8_t wide_keyboard_map[] = {
     0x95,6,0x75,8,0x81,0,0xc0
 };
 static uint8_t long_keyboard_map[520 + sizeof wide_keyboard_map];
+static uint8_t multi_keyboard_map[128];
+static unsigned int multi_reports;
 static const uint8_t *cur_map = mouse_map;
 static unsigned int cur_map_len = sizeof mouse_map;
 static unsigned int blob_reads, cccd_writes, cccd_handles[8], protocol_writes;
 static uint8_t protocol_value;
 static unsigned int fail_map_read, cccd_error_once;
 static unsigned int peer_mtu, negotiated_mtu, mtu_requests, mtu_responses, mtu_mode;
+static unsigned int bad_characteristics;
 
 static void att_reply(const uint8_t *d, unsigned int n) { push_acl(4, d, n); }
 
@@ -570,6 +585,8 @@ static void att_from_host(const uint8_t *p, unsigned int n)
 	uint8_t r[517];
 	unsigned int i, len;
 	uint16_t a, b, h, off;
+	const struct attr *attrs = large_db_used ? large_db : db;
+	unsigned int attr_count = large_db_used ? large_db_used : DB_COUNT;
 
 	switch (p[0]) {
 	case 0x02:                                /* Exchange MTU */
@@ -591,7 +608,8 @@ static void att_from_host(const uint8_t *p, unsigned int n)
 		break;
 	case 0x06:                                /* Find By Type Value */
 		if (p[5] == 0x00 && p[6] == 0x28 && p[7] == 0x12 && p[8] == 0x18) {
-			r[0] = 0x07; r[1] = HID_FIRST; r[2] = 0; r[3] = HID_LAST; r[4] = 0;
+			r[0] = 0x07; r[1] = HID_FIRST; r[2] = 0;
+			r[3] = large_db_used ? 0x73 : multi_reports >= 5 ? 0x3f : multi_reports == 4 ? 0x3b : HID_LAST; r[4] = 0;
 			att_reply(r, 5);
 		} else if (bas_present && p[5] == 0x00 && p[6] == 0x28 && p[7] == 0x0f && p[8] == 0x18) {
 			r[0] = 0x07; r[1] = 0x40; r[2] = 0; r[3] = 0x43; r[4] = 0;
@@ -601,21 +619,33 @@ static void att_from_host(const uint8_t *p, unsigned int n)
 		break;
 	case 0x08:                                /* Read By Type (declarations) */
 		a = (uint16_t)(p[1] | p[2] << 8); b = (uint16_t)(p[3] | p[4] << 8);
-		r[0] = 0x09; r[1] = 7; len = 2;
-		for (i = 0; i < DB_COUNT && len + 7 <= negotiated_mtu; i++)
-			if (db[i].uuid == 0x2803 && db[i].handle >= a && db[i].handle <= b) {
-				r[len++] = (uint8_t)db[i].handle; r[len++] = (uint8_t)(db[i].handle >> 8);
-				memcpy(r + len, db[i].value, 5); len += 5;
+		if (bad_characteristics && a == HID_FIRST) {
+			static const uint8_t declaration[] = { 0x21,0,0x02,0x22,0,0x4a,0x2a };
+			r[0]=0x09; r[1]=bad_characteristics==1 ? 6 : 7;
+			memcpy(r+2,declaration,sizeof declaration); len=9;
+			if (bad_characteristics==2) { memcpy(r+9,declaration,sizeof declaration); len=16; }
+			if (bad_characteristics==3) r[5]=0x21; /* value equals declaration */
+			if (bad_characteristics==4) { r[2]=0x38; r[5]=0x39; }
+			att_reply(r,len); break;
+		}
+		r[0] = 0x09; r[1] = 0; len = 2;
+		for (i = 0; i < attr_count; i++)
+			if (attrs[i].uuid == 0x2803 && attrs[i].handle >= a && attrs[i].handle <= b) {
+				unsigned int width = attrs[i].n + 2;
+				if ((r[1] && r[1] != width) || len + width > negotiated_mtu) break;
+				r[1] = (uint8_t)width;
+				r[len++] = (uint8_t)attrs[i].handle; r[len++] = (uint8_t)(attrs[i].handle >> 8);
+				memcpy(r + len, attrs[i].value, attrs[i].n); len += attrs[i].n;
 			}
 		if (len > 2) att_reply(r, len); else att_error(0x08, a, 0x0a);
 		break;
 	case 0x04:                                /* Find Information */
 		a = (uint16_t)(p[1] | p[2] << 8); b = (uint16_t)(p[3] | p[4] << 8);
 		r[0] = 0x05; r[1] = 1; len = 2;
-		for (i = 0; i < DB_COUNT && len + 4 <= negotiated_mtu; i++)
-			if (db[i].uuid != 0x2803 && db[i].handle >= a && db[i].handle <= b) {
-				r[len++] = (uint8_t)db[i].handle; r[len++] = (uint8_t)(db[i].handle >> 8);
-				r[len++] = (uint8_t)db[i].uuid; r[len++] = (uint8_t)(db[i].uuid >> 8);
+		for (i = 0; i < attr_count && len + 4 <= negotiated_mtu; i++)
+			if (attrs[i].uuid != 0x2803 && attrs[i].handle >= a && attrs[i].handle <= b) {
+				r[len++] = (uint8_t)attrs[i].handle; r[len++] = (uint8_t)(attrs[i].handle >> 8);
+				r[len++] = (uint8_t)attrs[i].uuid; r[len++] = (uint8_t)(attrs[i].uuid >> 8);
 			}
 		if (len > 2) att_reply(r, len); else att_error(0x04, a, 0x0a);
 		break;
@@ -638,9 +668,9 @@ static void att_from_host(const uint8_t *p, unsigned int n)
 			att_reply(r, 2);
 			break;
 		}
-		for (i = 0; i < DB_COUNT; i++)
-			if (db[i].handle == h && db[i].uuid == 0x2908) {
-				r[0] = 0x0b; memcpy(r + 1, db[i].value, 2);
+		for (i = 0; i < attr_count; i++)
+			if (attrs[i].handle == h && attrs[i].uuid == 0x2908) {
+				r[0] = 0x0b; memcpy(r + 1, attrs[i].value, 2);
                 if (cur_map == split_mouse_map) {
                     if (h == 0x002c) r[1] = 1;
                     else if (h == 0x0030) r[1] = 2;
@@ -648,6 +678,11 @@ static void att_from_host(const uint8_t *p, unsigned int n)
                 }
                 if ((cur_map == keyboard_map || cur_map == wide_keyboard_map ||
                      cur_map == long_keyboard_map) && h == 0x002c) r[1] = 1;
+                if (multi_reports) {
+                    if (h == 0x002c) r[1] = 1;
+                    else if (h == 0x0030) r[1] = 2;
+                    else if (h == 0x0037) r[1] = 3;
+                }
 				att_reply(r, 3);
 				return;
 			}
@@ -721,6 +756,13 @@ static void notify_fragmented(uint16_t handle, const uint8_t *data, unsigned int
 /* ------------------------------------------------ the checks */
 
 static btp_le *le(void) { return &profiles.le[0]; }
+static const btp_le_characteristic *le_char(uint16_t value)
+{
+    unsigned int i;
+    for (i=0; i<le()->char_count; ++i)
+        if (le()->chars[i].value == value) return &le()->chars[i];
+    return NULL;
+}
 
 static void reset_world(void)
 {
@@ -733,6 +775,9 @@ static void reset_world(void)
 	blob_reads = cccd_writes = protocol_writes = 0;
 	fail_map_read = 0;
 	peer_mtu = negotiated_mtu = 23; mtu_requests = mtu_responses = mtu_mode = 0;
+	bad_characteristics = 0;
+	multi_reports = 0;
+	large_db_used = 0;
 	cur_map = mouse_map; cur_map_len = sizeof mouse_map;
 	consumer_presses = consumer_deliveries = pad_deliveries = pad_detaches = 0;
 	bas_present = 0; bas_level = 77;
@@ -801,6 +846,7 @@ static void mouse_checks(void)
 static void gatt_checks(const char *tag)
 {
 	char what[80];
+	const btp_le_characteristic *mouse=le_char(0x002a), *hidpp1=le_char(0x002e), *hidpp2=le_char(0x0035);
 
 	snprintf(what, sizeof what, "%s: the HID service is found and the link is Ready", tag);
 	CHECK(what, le()->state == BTP_LE_READY);
@@ -810,11 +856,10 @@ static void gatt_checks(const char *tag)
 	CHECK("and parsed: five pointer fields, no keyboard",
 	      le()->map.fields_used == 5 && le()->map.has_pointer && !le()->map.has_keyboard);
 	CHECK("the Report References give report 2 as the mouse input",
-	      le()->chars[4].report_id == 2 && le()->chars[4].report_type == 1 &&
-	      le()->chars[4].want == 1);
+	      mouse && mouse->report_id == 2 && mouse->report_type == 1 && mouse->want == 1);
 	CHECK("the HID++ inputs are known but not wanted",
-	      le()->chars[5].report_id == 0x10 && le()->chars[5].want == 0 &&
-	      le()->chars[7].report_id == 0x11 && le()->chars[7].want == 0);
+	      hidpp1 && hidpp1->report_id == 0x10 && hidpp1->want == 0 &&
+	      hidpp2 && hidpp2->report_id == 0x11 && hidpp2->want == 0);
 	CHECK("only the mouse's notifications are switched on",
 	      cccd_writes == 1 && cccd_handles[0] == H_MOUSE_CCCD);
 	CHECK("report protocol is selected (Protocol Mode = 1)",
@@ -926,6 +971,170 @@ static void negotiated_mtu_over_le(void)
     CHECK("peer-initiated MTU exchange is used without a second request",
           le()->state==BTP_LE_READY && le()->att_mtu==100 &&
           mtu_responses==1 && mtu_requests==0);
+}
+
+/* Separate input characteristics are common on combined keyboards and
+ * controllers. Their report IDs must all survive a bonded reconnect. */
+static void set_multi_reports(unsigned int count)
+{
+    static const uint8_t start[] = { 0x05,1,0x09,6,0xa1,1 };
+    static const uint8_t field[] = {
+        0x85,0, 0x05,7,0x19,0,0x29,0x65,0x15,0,0x25,0x65,
+        0x75,8,0x95,1,0x81,0
+    };
+    size_t at = 0;
+    unsigned int i;
+    memcpy(multi_keyboard_map + at, start, sizeof start); at += sizeof start;
+    for (i=0; i<count; ++i) {
+        memcpy(multi_keyboard_map + at, field, sizeof field);
+        multi_keyboard_map[at + 1] = (uint8_t)(i + 1u);
+        at += sizeof field;
+    }
+    multi_keyboard_map[at++] = 0xc0;
+    multi_reports = count; cur_map = multi_keyboard_map; cur_map_len = (unsigned int)at;
+}
+
+static void reconnect_multi(void)
+{
+    uint8_t drop[] = { 0x05,4,0,HANDLE & 0xff,HANDLE >> 8,0x13 };
+    push_event(drop,sizeof drop); pump(10);
+    blob_reads=cccd_writes=pairing_requests=0; identity_sent=1;
+    (void)btc_connect(&core,PEER,1,PEER_TYPE,BTC_PROFILE_LE_HID);
+    drive(2500);
+}
+
+static void multi_report_cache(void)
+{
+    btc_key *key;
+    unsigned i, n;
+    static const uint8_t down[] = { 4 };
+
+    reset_world(); scenario=JUST_WORKS; set_multi_reports(5); connect_and_drive();
+    key=btc_key_find(&core,PEER);
+    CHECK("five input characteristics are enabled on first discovery",
+          le()->state==BTP_LE_READY && cccd_writes==5 && key && !key->gatt.valid);
+    notify(0x003d,down,sizeof down); pump(6);
+    CHECK("fifth input report reaches keyboard decoding", kb_reports && (last_key_bits[0] & 0x10u));
+
+    /* Reproduce a version-5 bond saved by the old code after truncation. */
+    memset(&key->gatt,0,sizeof key->gatt);
+    key->gatt.valid=5; key->gatt.count=BTC_GATT_INPUTS;
+    key->gatt.map=le()->map; key->gatt.extras=le()->extras;
+    for(i=0,n=0;i<le()->char_count && n<BTC_GATT_INPUTS;++i)
+        if(le()->chars[i].want) {
+            key->gatt.value[n]=le()->chars[i].value;
+            key->gatt.cccd[n]=le()->chars[i].cccd;
+            key->gatt.report_id[n++]=le()->chars[i].report_id;
+        }
+    reconnect_multi();
+    CHECK("old truncated cache is refreshed without losing the bond",
+          le()->state==BTP_LE_READY && !le()->from_cache && !pairing_requests &&
+          blob_reads>0 && cccd_writes==5 && !key->gatt.valid);
+    kb_reports=0; notify(0x003d,down,sizeof down); pump(6);
+    CHECK("fifth report works after stale-cache migration", kb_reports==1 && (last_key_bits[0] & 0x10u));
+    reconnect_multi();
+    CHECK("five-report device rediscovers every time instead of storing a partial cache",
+          le()->state==BTP_LE_READY && !pairing_requests && blob_reads>0 &&
+          cccd_writes==5 && !key->gatt.valid);
+
+    reset_world(); scenario=JUST_WORKS; set_multi_reports(4); connect_and_drive();
+    key=btc_key_find(&core,PEER);
+    CHECK("exactly four reports have a complete new cache",
+          le()->state==BTP_LE_READY && key && key->gatt.valid==BTC_HID_CACHE_LE &&
+          key->gatt.count==4 && cccd_writes==4);
+    reconnect_multi();
+    CHECK("complete four-report cache is used on reconnect",
+          le()->state==BTP_LE_READY && le()->from_cache && !pairing_requests &&
+          blob_reads==0 && cccd_writes==4);
+    for(i=0;i<3;++i) {
+        static const uint8_t old_versions[] = {1,3,5};
+        key->gatt.valid=old_versions[i];
+        reconnect_multi();
+        CHECK("ambiguous old four-report cache refreshes once without re-pairing",
+              le()->state==BTP_LE_READY && !le()->from_cache && !pairing_requests &&
+              blob_reads>0 && cccd_writes==4 && key->gatt.valid==BTC_HID_CACHE_LE);
+    }
+    key->gatt.count=BTC_GATT_INPUTS+1;
+    reconnect_multi();
+    CHECK("invalid cached report count triggers discovery",
+          le()->state==BTP_LE_READY && !le()->from_cache && !pairing_requests &&
+          blob_reads>0 && cccd_writes==4 && key->gatt.count==4);
+    key->gatt.map.fields_used=BTV_HIDMAP_FIELDS+1;
+    reconnect_multi();
+    CHECK("invalid cached map bounds trigger discovery",
+          le()->state==BTP_LE_READY && !le()->from_cache && !pairing_requests &&
+          blob_reads>0 && cccd_writes==4 && key->gatt.map.fields_used<=BTV_HIDMAP_FIELDS);
+    reconnect_multi();
+    CHECK("refreshed four-report cache is reusable",
+          le()->state==BTP_LE_READY && le()->from_cache && blob_reads==0 && cccd_writes==4);
+
+    reset_world(); scenario=JUST_WORKS; set_multi_reports(3); connect_and_drive();
+    key=btc_key_find(&core,PEER); key->gatt.valid=5;
+    reconnect_multi();
+    CHECK("older cache with fewer than four reports stays usable",
+          le()->state==BTP_LE_READY && le()->from_cache && !pairing_requests &&
+          blob_reads==0 && cccd_writes==3 && key->gatt.valid==5);
+}
+
+static void make_large_hid_database(int too_many_reports)
+{
+    unsigned int i;
+    large_db_used=0;
+    /* HID information, map, control point, protocol mode and first report. */
+    for(i=0;i<7;++i) large_db[large_db_used++]=db[i];
+    large_db[large_db_used++]=(struct attr){0x002d,0x2803,long_uuid_decl,19};
+    for(i=0;i<30;++i) {
+        uint16_t handle=(uint16_t)(0x0030+2*i);
+        filler_decl[i][0]=0x02;
+        filler_decl[i][1]=(uint8_t)(handle+1);
+        filler_decl[i][2]=(uint8_t)((handle+1)>>8);
+        filler_decl[i][3]=too_many_reports ? 0x4d : 0x00;
+        filler_decl[i][4]=too_many_reports ? 0x2a : 0xff;
+        large_db[large_db_used++]=(struct attr){handle,0x2803,filler_decl[i],5};
+    }
+    large_db[large_db_used++]=(struct attr){0x0070,0x2803,late_report_decl,5};
+    large_db[large_db_used++]=(struct attr){0x0072,0x2902,NULL,0};
+    large_db[large_db_used++]=(struct attr){0x0073,0x2908,late_report_ref,2};
+}
+
+static void large_hid_discovery(void)
+{
+    const btp_le_characteristic *first, *late;
+    btc_key *key;
+    static const uint8_t down[]={4};
+    reset_world(); scenario=JUST_WORKS; set_multi_reports(2); make_large_hid_database(0);
+    connect_and_drive(); first=le_char(0x002a); late=le_char(0x0071);
+    CHECK("HID report after thirty unrelated characteristics is discovered",
+          le()->state==BTP_LE_READY && cccd_writes==2 && first && late &&
+          first->end==0x002c && first->cccd==0x002b && late->cccd==0x0072 &&
+          first->report_id==1 && late->report_id==2);
+    notify(0x0071,down,sizeof down); pump(6);
+    CHECK("late HID characteristic delivers input", kb_reports==1 && (last_key_bits[0] & 0x10u));
+
+    key=btc_key_find(&core,PEER);
+    CHECK("both discovered reports are cached", key && key->gatt.count==2);
+    key->gatt.valid=5; key->gatt.count=1;
+    reconnect_multi();
+    CHECK("old cache missing a mapped report is refreshed",
+          le()->state==BTP_LE_READY && !le()->from_cache && !pairing_requests &&
+          blob_reads>0 && cccd_writes==2 && key->gatt.valid==BTC_HID_CACHE_LE && key->gatt.count==2);
+    reconnect_multi();
+    CHECK("complete refreshed cache is used on the next reconnect",
+          le()->state==BTP_LE_READY && le()->from_cache && blob_reads==0 && cccd_writes==2);
+
+    reset_world(); scenario=JUST_WORKS; set_multi_reports(2); make_large_hid_database(1);
+    connect_and_drive();
+    CHECK("too many relevant HID characteristics fail instead of binding wrong descriptors",
+          le()->state==BTP_LE_FAILED && core.last_problem==0x0b25u && cccd_writes==0);
+
+    {
+        unsigned int i;
+        for(i=1;i<=4;++i) {
+            reset_world(); scenario=JUST_WORKS; bad_characteristics=i; connect_and_drive();
+            CHECK("malformed characteristic declarations do not bind descriptors",
+                  le()->state==BTP_LE_FAILED && core.last_problem==0x0b25u && cccd_writes==0);
+        }
+    }
 }
 
 static void just_works(void)
@@ -1697,6 +1906,8 @@ int main(void)
 	split_pointer_over_le();
 	short_keyboard_over_le();
 	negotiated_mtu_over_le();
+	multi_report_cache();
+	large_hid_discovery();
 	passkey();
 	refusals();
 	extras_over_le();
