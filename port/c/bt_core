@@ -902,6 +902,24 @@ static void parse_data(btc_core *core, btc_device *device, const uint8_t *data,
             for (index = 0; index + 1 < value_bytes; index += 2)
                 device->flags |= flags_for_uuid(read16(value + index));
         }
+        else if ((type == 0x04 || type == 0x05) && value_bytes >= 4)
+        {
+            size_t index;
+            for (index = 0; index + 3 < value_bytes; index += 4)
+                if (value[index + 2] == 0 && value[index + 3] == 0)
+                    device->flags |= flags_for_uuid(read16(value + index));
+        }
+        else if ((type == 0x06 || type == 0x07) && value_bytes >= 16)
+        {
+            static const uint8_t base[12] = {
+                0xfb,0x34,0x9b,0x5f,0x80,0,0,0x80,0,0x10,0,0
+            };
+            size_t index;
+            for (index = 0; index + 15 < value_bytes; index += 16)
+                if (memcmp(value + index, base, sizeof base) == 0 &&
+                    value[index + 14] == 0 && value[index + 15] == 0)
+                    device->flags |= flags_for_uuid(read16(value + index + 12));
+        }
         else if (type == 0x19 && value_bytes == 2)
         {
             device->appearance = read16(value);

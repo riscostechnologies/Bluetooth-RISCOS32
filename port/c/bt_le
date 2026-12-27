@@ -1828,7 +1828,7 @@ static int record_characteristic(btp_le *l, const uint8_t *e, unsigned int lengt
 {
     btp_le_characteristic *c;
     uint16_t declaration = read16(e), uuid;
-    /* Even an ignored or 128-bit characteristic ends the previous one. */
+    /* Every declaration, including unrelated ones, ends the previous one. */
     if (l->char_count != 0)
     {
         c = &l->chars[l->char_count - 1u];
@@ -1838,8 +1838,8 @@ static int record_characteristic(btp_le *l, const uint8_t *e, unsigned int lengt
             c->end = (uint16_t)(declaration - 1u);
         }
     }
-    if (length != 7) return 1;
-    uuid = read16(e + 5);
+    /* A standard Bluetooth UUID can be encoded in 16-bit or base UUID form. */
+    uuid = descriptor_uuid(e + 5, length == 7 ? 1 : 2);
     if (uuid != UUID_REPORT_MAP && uuid != UUID_REPORT &&
         uuid != UUID_PROTOCOL_MODE && uuid != UUID_BOOT_KEYBOARD_IN &&
         uuid != UUID_BOOT_KEYBOARD_OUT && uuid != UUID_BOOT_MOUSE_IN)

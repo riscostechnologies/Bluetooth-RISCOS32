@@ -1,7 +1,7 @@
 # Bluetooth for RISC OS (32-bit)
 
 A Bluetooth host stack for 32-bit RISC OS 5 that works through a USB
-Bluetooth adapter or supported built-in radios. Version 1.49 (development).
+Bluetooth adapter or supported built-in radios. Version 1.50 (development).
 
 - **Audio:** plays the computer's sound through Bluetooth speakers and
   headphones (A2DP, SBC).
@@ -20,6 +20,12 @@ Bluetooth adapter or supported built-in radios. Version 1.49 (development).
   while a start-up attempt is pending.
 
 ## Download and install
+
+The repository contains development version 1.50. It recognises Bluetooth
+service UUIDs in 32- and 128-bit advertising lists and standard HID
+characteristics encoded as 128-bit UUIDs. These changes have host simulations;
+physical-device testing is still needed. The currently published installer is
+version 1.49.
 
 Download [Bluetooth 1.49 development](https://www.riscostechnologies.co.uk/downloads/Bluetooth-1.49-dev.zip),
 unpack the archive on RISC OS and double-click `!Install`. The

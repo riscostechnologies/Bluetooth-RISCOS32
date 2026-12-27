@@ -996,6 +996,53 @@ static void names(void)
 	}
 }
 
+static void expanded_service_advertisements(void)
+{
+    static const uint8_t uuid32[] = {5,0x04,0x12,0x18,0,0};
+    static const uint8_t uuid128[] = {17,0x06,0xfb,0x34,0x9b,0x5f,0x80,0,0,0x80,0,0x10,0,0,0x12,0x18,0,0};
+    uint8_t advert[sizeof uuid128], address[6]={0xa0,0xb9,0,0,0,0xc1};
+    unsigned int i;
+    btc_device *device;
+    printf("expanded Bluetooth service UUIDs in advertising data\n");
+    rig(); CHECK("scan starts for expanded service UUIDs",btc_scan(&core,10)); pump(2);
+    for(i=0;i<4;++i) {
+        unsigned int bytes=i<2 ? sizeof uuid32 : sizeof uuid128;
+        memcpy(advert,i<2 ? uuid32 : uuid128,bytes);
+        advert[1]=(uint8_t)(i<2 ? 0x04+i : 0x06+i-2);
+        address[0]=(uint8_t)(0xa0+i);
+        le_report(0x00,address,-60,advert,(uint8_t)bytes); pump(2);
+        device=btc_device_find(&core,address);
+        CHECK("expanded complete and incomplete HID service lists identify input devices",
+              device && (device->flags & BTC_DEV_HID));
+    }
+    memcpy(advert,uuid128,sizeof uuid128); advert[2]^=1; address[0]=0xa8;
+    le_report(0x00,address,-60,advert,sizeof uuid128); pump(2);
+    device=btc_device_find(&core,address);
+    CHECK("vendor UUIDs resembling the Bluetooth base are not classified as HID",
+          device && !(device->flags & BTC_DEV_HID));
+    memcpy(advert,uuid32,sizeof uuid32); advert[5]=1; address[0]=0xa9;
+    le_report(0x00,address,-60,advert,sizeof uuid32); pump(2);
+    device=btc_device_find(&core,address);
+    CHECK("a 32-bit UUID outside the 16-bit namespace is not classified as HID",
+          device && !(device->flags & BTC_DEV_HID));
+    memcpy(advert,uuid128,sizeof uuid128); address[0]=0xaa;
+    le_report(0x00,address,-60,advert,sizeof uuid128-1); pump(2);
+    device=btc_device_find(&core,address);
+    CHECK("a truncated UUID list does not identify an input device",
+          device && !(device->flags & BTC_DEV_HID));
+    {
+        uint8_t eir[3+14+240]={0};
+        address[0]=0xab; eir[0]=0x2f; eir[1]=255; eir[2]=1;
+        memcpy(eir+3,address,6); eir[17]=33; eir[18]=0x07;
+        memcpy(eir+19,uuid128+2,16); eir[19]^=1;
+        memcpy(eir+35,uuid128+2,16);
+        send_event(eir,sizeof eir); pump(2);
+        device=btc_device_find(&core,address);
+        CHECK("classic inquiry scans past another 128-bit UUID to the HID service",
+              device && (device->flags & BTC_DEV_CLASSIC) && (device->flags & BTC_DEV_HID));
+    }
+}
+
 static void crowded(void)
 {
 	unsigned int i;
@@ -2707,6 +2754,7 @@ int main(void)
 	credits();
 	discovery();
 	names();
+	expanded_service_advertisements();
 	crowded();
 	connect_retry();
 	cancel_reconnection();

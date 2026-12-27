@@ -602,7 +602,7 @@ static unsigned int hid_properties_override, hid_properties_second_override, con
 static uint8_t protocol_value;
 static unsigned int fail_map_read, cccd_error_once;
 static unsigned int peer_mtu, negotiated_mtu, mtu_requests, mtu_responses, mtu_mode;
-static unsigned int bad_characteristics;
+static unsigned int bad_characteristics, expanded_characteristics;
 
 static void att_reply(const uint8_t *d, unsigned int n) { push_acl(4, d, n); }
 
@@ -676,16 +676,26 @@ static void att_from_host(const uint8_t *p, unsigned int n)
 		r[0] = 0x09; r[1] = 0; len = 2;
 		for (i = 0; i < attr_count; i++)
 			if (attrs[i].uuid == 0x2803 && attrs[i].handle >= a && attrs[i].handle <= b) {
-				unsigned int width = attrs[i].n + 2;
+				static const uint8_t base[12]={0xfb,0x34,0x9b,0x5f,0x80,0,0,0x80,0,0x10,0,0};
+				int expand=attrs[i].n==5 &&
+				    (expanded_characteristics==1 ||
+				     (expanded_characteristics==2 && (attrs[i].handle==0x23 || attrs[i].handle==0x29 || attrs[i].handle==0x31)) ||
+				     (expanded_characteristics>=3 && attrs[i].handle==0x29));
+				unsigned int width = (expand ? 19u : attrs[i].n) + 2;
 				if ((r[1] && r[1] != width) || len + width > negotiated_mtu) break;
 				r[1] = (uint8_t)width;
 				r[len++] = (uint8_t)attrs[i].handle; r[len++] = (uint8_t)(attrs[i].handle >> 8);
-				memcpy(r + len, attrs[i].value, attrs[i].n);
+				if (expand) {
+					memcpy(r+len,attrs[i].value,3); memcpy(r+len+3,base,sizeof base);
+					r[len+15]=attrs[i].value[3]; r[len+16]=attrs[i].value[4];
+					r[len+17]=expanded_characteristics==4 ? 1 : 0; r[len+18]=0;
+					if (expanded_characteristics==3) r[len+3]^=1;
+				} else memcpy(r + len, attrs[i].value, attrs[i].n);
 				if (attrs[i].handle == 0x29 && hid_properties_override)
 					r[len] = (uint8_t)hid_properties_override;
 				if (attrs[i].handle == 0x2d && hid_properties_second_override)
 					r[len] = (uint8_t)hid_properties_second_override;
-				len += attrs[i].n;
+				len += expand ? 19u : attrs[i].n;
 			}
 		if (len > 2) att_reply(r, len); else att_error(0x08, a, 0x0a);
 		break;
@@ -870,7 +880,7 @@ static void reset_world(void)
 	hold_command_completion = fail_command_completion = 0;
 	fail_map_read = 0;
 	peer_mtu = negotiated_mtu = 23; mtu_requests = mtu_responses = mtu_mode = 0;
-	bad_characteristics = 0;
+	bad_characteristics = expanded_characteristics = 0;
 	multi_reports = 0;
 	large_db_used = 0;
 	paged_db_used = expanded_descriptors = bad_info = find_requests = 0;
@@ -1691,6 +1701,55 @@ static void large_hid_discovery(void)
             CHECK("malformed characteristic declarations do not bind descriptors",
                   le()->state==BTP_LE_FAILED && core.last_problem==0x0b25u && cccd_writes==0);
         }
+    }
+}
+
+static void expanded_hid_characteristics(void)
+{
+    unsigned int mode, i, found;
+    static const uint8_t report[]={1,0,5,0,0,0,0,0};
+    for(mode=1;mode<=2;++mode) {
+        const btp_le_characteristic *input;
+        reset_world(); scenario=JUST_WORKS; expanded_characteristics=mode;
+        connect_and_drive(); input=le_char(H_MOUSE_IN);
+        CHECK("expanded and mixed-width HID declarations discover the input report",
+              le()->state==BTP_LE_READY && le()->report_mode && le()->map_value==H_MAP &&
+              le()->protocol_mode==H_PROTOCOL && input && input->cccd==H_MOUSE_CCCD &&
+              input->reference==0x2c && input->report_id==2 && cccd_writes==1 &&
+              cccd_handles[0]==H_MOUSE_CCCD);
+        notify(H_MOUSE_IN,report,sizeof report); pump(6);
+        CHECK("expanded HID characteristic delivers mouse input",
+              mouse_events==1 && last_mouse.buttons==1);
+        reconnect_multi();
+        CHECK("expanded HID characteristic cache reconnects without discovery",
+              le()->state==BTP_LE_READY && le()->from_cache && !pairing_requests &&
+              blob_reads==0 && cccd_writes==1);
+    }
+    {
+        static const uint8_t boot_in[]={0x12,0x2a,0,0x22,0x2a};
+        static const uint8_t boot_out[]={0x0e,0x2e,0,0x32,0x2a};
+        static const uint8_t keyboard[]={0,0,4,0,0,0,0,0};
+        reset_world(); scenario=JUST_WORKS; expanded_characteristics=1;
+        paged_db_used=0;
+        paged_db[paged_db_used++]=db[0];
+        paged_db[paged_db_used++]=db[3];
+        paged_db[paged_db_used++]=(struct attr){0x29,0x2803,boot_in,5};
+        paged_db[paged_db_used++]=(struct attr){0x2b,0x2902,NULL,0};
+        paged_db[paged_db_used++]=(struct attr){0x2d,0x2803,boot_out,5};
+        connect_and_drive();
+        CHECK("expanded boot keyboard characteristics set up without a report map",
+              le()->state==BTP_LE_READY && !le()->report_mode && le()->keyboard_in==0x2a &&
+              le()->keyboard_out==0x2e && cccd_writes==1 && cccd_handles[0]==0x2b);
+        notify(0x2a,keyboard,sizeof keyboard); pump(6);
+        CHECK("expanded boot keyboard characteristic delivers a key",
+              kb_reports==1 && (last_key_bits[0] & 0x10u));
+    }
+    for(mode=3;mode<=4;++mode) {
+        reset_world(); scenario=JUST_WORKS; expanded_characteristics=mode;
+        connect_and_drive(); found=0;
+        for(i=0;i<cccd_writes && i<8;++i) if(cccd_handles[i]==H_MOUSE_CCCD) found=1;
+        CHECK("non-Bluetooth-base and 32-bit UUIDs are not mistaken for HID reports",
+              le_char(H_MOUSE_IN)==NULL && !found);
     }
 }
 
@@ -2723,6 +2782,7 @@ int main(void)
 	negotiated_mtu_over_le();
 	multi_report_cache();
 	large_hid_discovery();
+	expanded_hid_characteristics();
 	paged_descriptor_discovery();
 	passkey();
 	refusals();

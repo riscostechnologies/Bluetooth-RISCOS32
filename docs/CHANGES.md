@@ -1,5 +1,14 @@
 # BluetoothVoice changes
 
+## Development build 1.50 (27 Dec 2026)
+
+* Recognise standard Bluetooth service UUIDs in 32- and 128-bit advertising
+  and inquiry lists, so input and audio devices can be classified.
+* Discover standard HID characteristics encoded as 128-bit Bluetooth UUIDs,
+  including when declaration widths change within a service.
+* Host simulations cover scan classification, pairing, report delivery,
+  cached reconnect and unrelated UUIDs. Physical-device testing is needed.
+
 ## Development build 1.49 (27 Dec 2026)
 
 * List all eight experimental BCM20702 USB firmware filenames in the
