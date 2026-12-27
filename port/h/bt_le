@@ -87,6 +87,10 @@ typedef struct btp_le
     uint8_t smp_tx_count, smp_tx_len[4], smp_tx[4][65];
     uint8_t smp_rx_count, smp_rx_len[2], smp_rx[2][65], smp_gatt_pending;
     uint32_t smp_pending_since;
+    /* A controller command that could not yet enter the shared HCI queue. */
+    uint8_t hci_pending_kind, hci_pending_bytes, hci_rand_waiting;
+    uint8_t hci_pending_data[28];
+    uint32_t hci_pending_since;
     /* GATT. */
     uint16_t service_start, service_end, cursor, descriptor_cursor;
     uint16_t att_mtu, waiting_mtu;

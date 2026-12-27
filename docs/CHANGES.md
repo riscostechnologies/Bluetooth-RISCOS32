@@ -1,5 +1,15 @@
 # BluetoothVoice changes
 
+## Development build 1.46 (27 Dec 2026)
+
+* Retry Low Energy pairing and encryption setup commands when the shared
+  controller command queue is full, clearing retained parameters on failure.
+* Cancel queued setup commands on failure or disconnect and ignore the reply
+  to a cancelled in-flight command. Report unanswered setup commands to the
+  pairing state instead of silently waiting for a separate timeout.
+* Host simulations cover pairing, bonded reconnect, full queues, disconnect,
+  late replies and timeout. Physical-device testing remains outstanding.
+
 ## Development build 1.45 (27 Dec 2026)
 
 * Remove pairing-key fragments and passkeys from diagnostic notes and text

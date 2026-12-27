@@ -210,7 +210,7 @@ enum btc_reply
     BTC_R_IGNORE, BTC_R_CONFIG, BTC_R_LE_BUFFER, BTC_R_LINK_KEY_REPLY,
     BTC_R_CONNECT, BTC_R_LE_CONNECT, BTC_R_AUTH, BTC_R_ENCRYPT,
     BTC_R_NAME, BTC_R_LE_ENCRYPT, BTC_R_LE_RAND, BTC_R_INQUIRY,
-    BTC_R_BUFFER
+    BTC_R_BUFFER, BTC_R_CANCELLED
 };
 
 struct btc_profiles;         /* bt_profiles */
@@ -449,6 +449,8 @@ int btc_key_forget(btc_core *core, const uint8_t address[6]);
 int btc_command_queue(btc_core *core, uint16_t opcode,
                       const uint8_t *parameters, uint8_t bytes,
                       uint8_t kind, uint8_t link);
+/* Cancel queued LE pairing commands and ignore any in-flight reply. */
+void btc_cancel_le_setup(btc_core *core, uint8_t link);
 
 /* Data: queue one complete L2CAP PDU (header included) on a link.
  * Returns 1 queued, 0 no room (try later), -1 bad link. */

@@ -1463,10 +1463,46 @@ int btc_disconnect(btc_core *core, const uint8_t address[6])
     return 1;
 }
 
+/* A link slot can be reused immediately after disconnect. Remove queued LE
+ * setup commands for the old link, and suppress callbacks and retries for an
+ * already submitted one while still waiting for the controller's result. */
+void btc_cancel_le_setup(btc_core *core, uint8_t link)
+{
+    unsigned int i, kept = 0, count;
+    if (core == NULL || link >= BTC_LINKS) return;
+    count = core->command_count;
+    for (i = 0; i < count; ++i)
+    {
+        unsigned int src = (core->command_head + i) & (BTC_COMMANDS - 1u);
+        btc_command *command = &core->commands[src];
+        if (command->link == link &&
+            (command->kind == BTC_R_LE_RAND || command->kind == BTC_R_LE_ENCRYPT))
+            continue;
+        {
+            unsigned int dst = (core->command_head + kept) & (BTC_COMMANDS - 1u);
+            if (dst != src) core->commands[dst] = *command;
+        }
+        ++kept;
+    }
+    for (i = kept; i < count; ++i)
+        memset(&core->commands[(core->command_head + i) & (BTC_COMMANDS - 1u)],
+               0, sizeof(core->commands[0]));
+    core->command_count = (uint8_t)kept;
+    if (core->command_waiting && core->waiting_link == link &&
+        (core->waiting_kind == BTC_R_LE_RAND || core->waiting_kind == BTC_R_LE_ENCRYPT))
+    {
+        core->waiting_kind = BTC_R_IGNORE;
+        core->waiting_link = LINK_NONE;
+        memset(core->in_flight.packet, 0, sizeof(core->in_flight.packet));
+        core->in_flight.kind = BTC_R_CANCELLED;
+    }
+}
+
 static void link_released(btc_core *core, btc_link *link)
 {
     uint8_t index = (uint8_t)btc_link_index(core, link);
     btc_device *device = btc_device_find(core, link->address);
+    if (link->le) btc_cancel_le_setup(core, index);
     if (link->state == BTC_LINK_OPEN || link->state == BTC_LINK_CLOSING)
     {
         /* The handle is already gone: a profile that reacts to its channels
@@ -2722,6 +2758,11 @@ static void poll_transport(btc_core *core)
                     { fail(core, 0x0400u | BTV_BOOT_TRANSPORT_ERROR); return; }
                 }
             }
+            else if (core->in_flight.kind == BTC_R_CANCELLED)
+            {
+                /* The old link is gone. Do not resend its command; wait
+                 * for a controller reply or the normal command timeout. */
+            }
             else
             if (result != BTV_HOST_BRIDGE_OK || c->error != 0)
             {
@@ -2944,8 +2985,10 @@ static void timeouts(btc_core *core)
         core->now - core->waiting_since >= COMMAND_TIMEOUT_MS)
     {
         /* The controller never answered: carry on with the next. */
-        problem(core, 0x0a00u | (core->waiting_opcode & 0xffu), 0);
-        core->waiting_kind = BTC_R_IGNORE;
+        if (core->in_flight.kind != BTC_R_CANCELLED)
+            problem(core, 0x0a00u | (core->waiting_opcode & 0xffu), 0);
+        if (core->waiting_kind != BTC_R_LE_RAND && core->waiting_kind != BTC_R_LE_ENCRYPT)
+            core->waiting_kind = BTC_R_IGNORE;
         command_result(core, 0xff, 0, 0);
         core->credits = 1;
     }

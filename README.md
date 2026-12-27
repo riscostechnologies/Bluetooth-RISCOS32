@@ -1,7 +1,7 @@
 # Bluetooth for RISC OS (32-bit)
 
 A Bluetooth host stack for 32-bit RISC OS 5 that works through a USB
-Bluetooth adapter or supported built-in radios. Version 1.45 (development).
+Bluetooth adapter or supported built-in radios. Version 1.46 (development).
 
 - **Audio:** plays the computer's sound through Bluetooth speakers and
   headphones (A2DP, SBC).
@@ -206,6 +206,11 @@ needed to find each HID report's descriptors, and follows additional responses
 when descriptor UUID sizes differ or a response is full, as specified by
 [Bluetooth GATT](https://www.bluetooth.com/wp-content/uploads/Files/Specification/HTML/Core-61/out/en/host/generic-attribute-profile--gatt-.html).
 These paths have host simulations; physical-device testing is pending.
+
+Low Energy pairing and bonded reconnection also retry their controller
+commands when the shared command queue is full. Queued setup commands are
+cancelled when their link fails or disconnects. Host simulations cover queue
+pressure and late controller replies; physical-device testing is needed.
 
 Low Energy pairing messages retry in order if the link transmit queue is
 full. Device discovery waits for pairing output to be queued; failure and

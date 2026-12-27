@@ -157,9 +157,12 @@ static void sc_release(btc_core *core, const btp_le *l)
 static void fail(btc_core *core, btp_le *l, uint32_t error)
 {
     sc_release(core, l);
+    btc_cancel_le_setup(core, l->link);
     memset(l->smp_tx, 0, sizeof(l->smp_tx));
     memset(l->smp_rx, 0, sizeof(l->smp_rx));
     l->smp_tx_count = l->smp_rx_count = l->smp_gatt_pending = 0;
+    memset(l->hci_pending_data, 0, sizeof(l->hci_pending_data));
+    l->hci_pending_kind = l->hci_pending_bytes = l->hci_rand_waiting = 0;
     l->att_pending_count = 0;
     l->att_confirm_pending = 0;
     l->att_server_pending = 0;
@@ -334,6 +337,41 @@ static void start_pairing(btc_core *core, btp_le *l)
     (void)smp_send(core, l, p, 7);
 }
 
+enum { LE_HCI_NONE, LE_HCI_RAND, LE_HCI_ENCRYPT };
+
+static void queue_pairing_hci(btc_core *core, btp_le *l, uint8_t kind,
+                              const uint8_t *data, uint8_t bytes)
+{
+    uint16_t opcode = kind == LE_HCI_RAND ? 0x2018 : 0x2019;
+    uint8_t reply = kind == LE_HCI_RAND ? BTC_R_LE_RAND : BTC_R_LE_ENCRYPT;
+    if (l->hci_pending_kind || (kind == LE_HCI_RAND && l->hci_rand_waiting))
+    { fail(core, l, 0x28); return; }
+    if (btc_command_queue(core, opcode, data, bytes, reply, l->link))
+    {
+        if (kind == LE_HCI_RAND) l->hci_rand_waiting = 1;
+        return;
+    }
+    if (bytes) memcpy(l->hci_pending_data, data, bytes);
+    l->hci_pending_kind = kind;
+    l->hci_pending_bytes = bytes;
+    l->hci_pending_since = core->now;
+}
+
+static void flush_pairing_hci(btc_core *core, btp_le *l)
+{
+    uint8_t kind = l->hci_pending_kind;
+    uint16_t opcode = kind == LE_HCI_RAND ? 0x2018 : 0x2019;
+    uint8_t reply = kind == LE_HCI_RAND ? BTC_R_LE_RAND : BTC_R_LE_ENCRYPT;
+    if (core->links[l->link].state != BTC_LINK_OPEN ||
+        (uint32_t)(core->now - l->hci_pending_since) >= STEP_TIMEOUT_MS)
+    { fail(core, l, 0x28); return; }
+    if (!btc_command_queue(core, opcode, l->hci_pending_data,
+                           l->hci_pending_bytes, reply, l->link)) return;
+    if (kind == LE_HCI_RAND) l->hci_rand_waiting = 1;
+    memset(l->hci_pending_data, 0, sizeof(l->hci_pending_data));
+    l->hci_pending_kind = l->hci_pending_bytes = 0;
+}
+
 static void start_encryption(btc_core *core, btp_le *l, const uint8_t *ltk,
                              const uint8_t *rand, const uint8_t *ediv)
 {
@@ -346,12 +384,13 @@ static void start_encryption(btc_core *core, btp_le *l, const uint8_t *ltk,
     memcpy(p + 2, rand, 8);
     memcpy(p + 10, ediv, 2);
     memcpy(p + 12, ltk, 16);
-    (void)btc_command_queue(core, 0x2019, p, 28, BTC_R_LE_ENCRYPT, l->link);
+    queue_pairing_hci(core, l, LE_HCI_ENCRYPT, p, sizeof p);
+    memset(p, 0, sizeof p);
 }
 
 static void request_random(btc_core *core, btp_le *l)
 {
-    (void)btc_command_queue(core, 0x2018, 0, 0, BTC_R_LE_RAND, l->link);
+    queue_pairing_hci(core, l, LE_HCI_RAND, NULL, 0);
 }
 
 static void pairing_failed(btc_core *core, btp_le *l, uint8_t reason)
@@ -618,6 +657,8 @@ void btp_le_rand(btc_core *core, uint8_t link, uint8_t status,
                  const uint8_t *data, size_t bytes)
 {
     btp_le *l = for_link(core, link);
+    if (l == 0 || !l->active || !l->hci_rand_waiting) return;
+    l->hci_rand_waiting = 0;
     if (l != 0 && l->smp_step == BTP_SMP_SC_RANDOM)
     {
         sc_random(core, l, status, data, bytes);
@@ -2338,6 +2379,8 @@ void btp_le_pump(btc_core *core)
             core->links[index].le)
             connecting = 1;
         if (!l->active) continue;
+        if (l->hci_pending_kind && l->state != BTP_LE_FAILED)
+            flush_pairing_hci(core, l);
         if (l->att_confirm_pending)
         {
             uint8_t confirm = ATT_CONFIRM;

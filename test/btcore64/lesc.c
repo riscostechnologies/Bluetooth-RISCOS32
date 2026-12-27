@@ -120,6 +120,7 @@ void btp_le_init(btc_core *, uint8_t);
 void btp_le_pump(btc_core *);
 void btp_le_link_opened(btc_core *, uint8_t);
 void btp_le_secured(btc_core *, uint8_t);
+void btp_le_rand(btc_core *, uint8_t, uint8_t, const uint8_t *, size_t);
 void btp_le_link_closed(btc_core *, uint8_t);
 extern uint32_t btc_passkey, btc_passkey_generation;
 
@@ -155,6 +156,16 @@ static btc_core core;
 static btc_profiles profiles;
 static btv_host_bridge_completion completion;
 static unsigned int smp_block_opcode, smp_block_remaining, smp_blocked, gatt_before_keys;
+static unsigned int hci_block_opcode, hci_block_remaining, hci_blocked;
+static unsigned int hold_command_completion, fail_command_completion;
+int __real_btc_command_queue(btc_core *, uint16_t, const uint8_t *, uint8_t, uint8_t, uint8_t);
+int __wrap_btc_command_queue(btc_core *c, uint16_t opcode, const uint8_t *p,
+                             uint8_t n, uint8_t kind, uint8_t link)
+{
+    if (opcode == hci_block_opcode && hci_block_remaining)
+    { --hci_block_remaining; ++hci_blocked; return 0; }
+    return __real_btc_command_queue(c, opcode, p, n, kind, link);
+}
 int __real_btc_le_send(btc_core *, uint8_t, uint16_t, const uint8_t *, size_t);
 int __wrap_btc_le_send(btc_core *c, uint8_t link, uint16_t cid, const uint8_t *p, size_t n)
 {
@@ -312,6 +323,11 @@ int btv_host_bridge_poll(uint32_t t, btv_host_bridge_completion *c)
 
 	memset(c, 0, offsetof(btv_host_bridge_completion, data));
 	c->kind = k;
+	if (k == BTV_HOST_BRIDGE_COMMAND && hold_command_completion)
+		return BTV_HOST_BRIDGE_PENDING;
+	if (k == BTV_HOST_BRIDGE_COMMAND && fail_command_completion) {
+		--fail_command_completion; c->error = 1; return 0;
+	}
 	if (k == BTV_HOST_BRIDGE_COMMAND || k == BTV_HOST_BRIDGE_ACL_OUT)
 		return 0;
 	if (k == BTV_HOST_BRIDGE_EVENT_IN && evh != evt) {
@@ -850,6 +866,8 @@ static void reset_world(void)
 	blob_reads = cccd_writes = protocol_writes = 0;
 	hid_properties_override = hid_properties_second_override = confirmations = 0;
 	smp_block_opcode = smp_block_remaining = smp_blocked = gatt_before_keys = 0;
+	hci_block_opcode = hci_block_remaining = hci_blocked = 0;
+	hold_command_completion = fail_command_completion = 0;
 	fail_map_read = 0;
 	peer_mtu = negotiated_mtu = 23; mtu_requests = mtu_responses = mtu_mode = 0;
 	bad_characteristics = 0;
@@ -1304,6 +1322,124 @@ static void pairing_congestion_end_to_end(void)
         if (scenario == PASSKEY)
             CHECK("all passkey pairing rounds survive a delayed confirm", round_seen == 20);
     }
+}
+
+static void pairing_hci_queue(void)
+{
+    static const uint8_t response[] = {0x02, 0x03, 0, 0x09, 16, 0, 3};
+    static const uint8_t dropped[] = {0x05, 4, 0, HANDLE & 0xff, HANDLE >> 8, 0x13};
+    static const uint8_t random_event[] = {0x0e, 12, 1, 0x18, 0x20, 0, 1,2,3,4,5,6,7,8};
+    static const uint8_t sample[16] = {0x71,0x82,0x5f,0xc3};
+    btc_link *link; btc_key *key; unsigned int i, cleared;
+
+    reset_world(); link=&core.links[0]; link->state=BTC_LINK_OPEN; link->le=1;
+    memcpy(link->address,PEER,6); key=btc_key_store(&core,PEER,1);
+    memcpy(key->key,sample,sizeof sample); core.command_count=BTC_COMMANDS;
+    btp_le_link_opened(&core,0);
+    CHECK("a stored-key reconnect retains its controller command when the queue is full",
+          le()->state==BTP_LE_ENCRYPTING && le()->hci_pending_kind && le()->hci_pending_bytes==28);
+    btp_le_pump(&core);
+    CHECK("a full controller queue does not lose or duplicate the pending command",
+          le()->hci_pending_kind && core.command_count==BTC_COMMANDS);
+    core.command_count=0; core.command_head=0; btp_le_pump(&core);
+    cleared=1; for(i=0;i<sizeof le()->hci_pending_data;++i) if(le()->hci_pending_data[i])cleared=0;
+    CHECK("the encryption command retries once and clears its retained parameters",
+          !le()->hci_pending_kind && core.command_count==1 && core.commands[0].kind==BTC_R_LE_ENCRYPT &&
+          core.commands[0].packet[0]==0x19 && core.commands[0].packet[1]==0x20 && cleared);
+    btp_le_pump(&core);
+    CHECK("an accepted controller command is not queued twice", core.command_count==1);
+
+    reset_world(); link=&core.links[0]; link->state=BTC_LINK_OPEN; link->le=1;
+    memcpy(link->address,PEER,6); btp_le_link_opened(&core,0); core.command_count=BTC_COMMANDS;
+    btp_le_data(&core,0,6,response,sizeof response);
+    CHECK("a pairing random request waits when the controller queue is full",
+          le()->smp_step==BTP_SMP_SC_RANDOM && le()->hci_pending_kind && !le()->hci_rand_waiting);
+    btp_le_rand(&core,0,0,(const uint8_t[]){1,2,3,4,5,6,7,8},8);
+    CHECK("a result cannot advance a random request that has not been queued", profiles.sc.rand_have==0);
+    core.command_count=0; core.command_head=0; btp_le_pump(&core);
+    CHECK("the random request retries and records exactly one outstanding command",
+          !le()->hci_pending_kind && le()->hci_rand_waiting && core.command_count==1 &&
+          core.commands[0].kind==BTC_R_LE_RAND);
+
+    reset_world(); link=&core.links[0]; link->state=BTC_LINK_OPEN; link->le=1;
+    memcpy(link->address,PEER,6); key=btc_key_store(&core,PEER,1); memcpy(key->key,sample,sizeof sample);
+    core.command_count=BTC_COMMANDS; btp_le_link_opened(&core,0); core.now+=30000u; btp_le_pump(&core);
+    cleared=1; for(i=0;i<sizeof le()->hci_pending_data;++i)if(le()->hci_pending_data[i])cleared=0;
+    CHECK("a blocked controller command times out and clears retained parameters",
+          le()->state==BTP_LE_FAILED && !le()->hci_pending_kind && cleared);
+
+    /* Remove only the old link's LE setup commands, including across wrap. */
+    reset_world(); link=&core.links[0]; link->state=BTC_LINK_OPEN; link->le=1; link->handle=HANDLE;
+    le()->active=1; le()->state=BTP_LE_PAIRING; core.credits=0; core.command_head=30;
+    (void)btc_command_queue(&core,0x1111,NULL,0,BTC_R_IGNORE,0xff);
+    (void)btc_command_queue(&core,0x2018,NULL,0,BTC_R_LE_RAND,0);
+    (void)btc_command_queue(&core,0x2222,NULL,0,BTC_R_IGNORE,0xff);
+    (void)btc_command_queue(&core,0x2019,sample,16,BTC_R_LE_ENCRYPT,0);
+    (void)btc_command_queue(&core,0x2018,NULL,0,BTC_R_LE_RAND,1);
+    push_event(dropped,sizeof dropped); pump(1);
+    CHECK("disconnect removes only the old link's queued LE setup commands",
+          core.command_count==3 && core.command_head==30 &&
+          core.commands[30].packet[0]==0x11 && core.commands[31].packet[0]==0x22 &&
+          core.commands[0].kind==BTC_R_LE_RAND && core.commands[0].link==1 &&
+          core.commands[1].bytes==0 && core.commands[2].bytes==0);
+
+    /* An in-flight command may complete after a new link occupies its slot. */
+    reset_world(); link=&core.links[0]; link->state=BTC_LINK_OPEN; link->le=1; link->handle=HANDLE;
+    le()->active=1; le()->state=BTP_LE_PAIRING; core.command_waiting=1;
+    core.waiting_opcode=0x2018; core.waiting_kind=BTC_R_LE_RAND; core.waiting_link=0;
+    core.waiting_since=core.now; core.in_flight.kind=BTC_R_LE_RAND; core.in_flight.link=0;
+    core.command_ticket=60000; tickets[60000]=BTV_HOST_BRIDGE_COMMAND; hold_command_completion=1;
+    push_event(dropped,sizeof dropped); pump(1);
+    CHECK("disconnect marks the old in-flight command as cancelled",
+          core.waiting_kind==BTC_R_IGNORE && core.waiting_link==0xff && core.in_flight.kind==BTC_R_CANCELLED);
+    link->state=BTC_LINK_OPEN; link->le=1; le()->active=1; le()->state=BTP_LE_PAIRING;
+    le()->smp_step=BTP_SMP_SC_RANDOM; le()->hci_rand_waiting=1; profiles.sc.owner=1;
+    hold_command_completion=0; fail_command_completion=1; pump(1);
+    CHECK("a failed cancelled transfer is not resent and does not fail the controller",
+          core.state==BTC_READY && !core.command_ticket && core.command_resends==0 && core.command_waiting);
+    push_event(random_event,sizeof random_event); pump(1);
+    CHECK("a late result from the old link is not delivered to the replacement",
+          !core.command_waiting && profiles.sc.rand_have==0 && le()->hci_rand_waiting);
+
+    reset_world(); link=&core.links[0]; link->state=BTC_LINK_OPEN; link->le=1;
+    le()->active=1; le()->state=BTP_LE_PAIRING; le()->smp_step=BTP_SMP_RANDOM; le()->hci_rand_waiting=1;
+    (void)btc_command_queue(&core,0x2018,NULL,0,BTC_R_LE_RAND,0);
+    btp_le_data(&core,0,6,(const uint8_t[]){0x05,0x08},2);
+    CHECK("pairing failure cancels an unsent controller command immediately",
+          le()->state==BTP_LE_FAILED && core.command_count==0 && !le()->hci_rand_waiting);
+
+    reset_world(); link=&core.links[0]; link->state=BTC_LINK_OPEN; link->le=1;
+    le()->active=1; le()->state=BTP_LE_PAIRING; le()->smp_step=BTP_SMP_RANDOM; le()->hci_rand_waiting=1;
+    core.command_waiting=1; core.waiting_kind=BTC_R_LE_RAND; core.waiting_link=0;
+    core.waiting_opcode=0x2018; core.waiting_since=core.now-5000u;
+    pump(1);
+    CHECK("an unanswered pairing controller command fails the pairing explicitly",
+          le()->state==BTP_LE_FAILED && !le()->hci_rand_waiting);
+
+    reset_world(); core.command_waiting=1; core.waiting_kind=BTC_R_IGNORE;
+    core.waiting_link=0xff; core.waiting_opcode=0x2018; core.in_flight.kind=BTC_R_CANCELLED;
+    core.waiting_since=core.now-5000u; core.last_problem=0;
+    pump(1);
+    CHECK("a cancelled command timing out does not report a new controller problem",
+          !core.command_waiting && core.last_problem==0 && core.state==BTC_READY);
+}
+
+static void pairing_hci_congestion_end_to_end(void)
+{
+    static const uint16_t opcodes[] = {0x2018, 0x2019};
+    unsigned int i;
+    for(i=0;i<2;++i) {
+        reset_world(); scenario=JUST_WORKS; hci_block_opcode=opcodes[i]; hci_block_remaining=4;
+        connect_and_drive();
+        CHECK("complete pairing recovers from controller command congestion",
+              hci_blocked==4 && le()->state==BTP_LE_READY && pairing_requests==1 &&
+              !le()->hci_pending_kind && !mismatches);
+    }
+    push_event((const uint8_t[]){0x05,4,0,HANDLE&0xff,HANDLE>>8,0x13},6); pump(10);
+    hci_block_opcode=0x2019; hci_block_remaining=4; hci_blocked=pairing_requests=0; identity_sent=1;
+    (void)btc_connect(&core,PEER,1,PEER_TYPE,BTC_PROFILE_LE_HID); drive(1500);
+    CHECK("a bonded reconnect retries its congested controller command without re-pairing",
+          hci_blocked==4 && le()->state==BTP_LE_READY && !pairing_requests && !le()->hci_pending_kind);
 }
 
 static void pairing_notes_privacy(void)
@@ -2581,6 +2717,8 @@ int main(void)
 	att_peer_requests_under_pressure();
 	pairing_queue_recovery();
 	pairing_congestion_end_to_end();
+	pairing_hci_queue();
+	pairing_hci_congestion_end_to_end();
 	pairing_notes_privacy();
 	negotiated_mtu_over_le();
 	multi_report_cache();
