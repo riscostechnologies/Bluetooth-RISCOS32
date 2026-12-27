@@ -20,11 +20,20 @@ What you need
   physical hardware testing and does not cover every Intel controller.
   Experimental Broadcom BCM20703A1 USB firmware support covers IDs
   0bb4:0306 and 0a5c:6410. Physical hardware testing is still needed.
-  BCM20702A1 USB IDs 0a5c:21e6, 0a5c:21e8, 0b05:17cb and 0b05:17cf
-  can use owner-supplied matching HCD firmware. This is experimental.
-  Place the exact adapter's file in BootResources:!Bluetooth.Firmware
-  as bcm_0a5c_21e6, bcm_0a5c_21e8, bcm_0b05_17cb or bcm_0b05_17cf,
-  respectively, with file type Data (&FFD), then restart Bluetooth.
+  The following BCM20702 USB IDs can use owner-supplied matching HCD
+  firmware. Recognition is experimental and needs physical testing.
+  Place the file for the exact adapter in BootResources:!Bluetooth.Firmware
+  with file type Data (&FFD), using the name shown, then restart Bluetooth:
+
+    USB ID     Firmware filename
+    0a5c:21e6  bcm_0a5c_21e6
+    0a5c:21e8  bcm_0a5c_21e8
+    0b05:17cb  bcm_0b05_17cb
+    0b05:17cf  bcm_0b05_17cf
+    050d:065a  bcm_050d_065a
+    13d3:3404  bcm_13d3_3404
+    0a5c:22be  bcm_0a5c_22be
+    19ff:0239  bcm_19ff_0239
   These files are not included. Use firmware for the exact board; the
   supported HCD format has Write RAM records and a final Launch RAM record.
   Without a file, the controller's existing firmware or ROM is tried.

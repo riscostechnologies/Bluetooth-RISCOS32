@@ -1,5 +1,10 @@
 # BluetoothVoice changes
 
+## Development build 1.49 (27 Dec 2026)
+
+* List all eight experimental BCM20702 USB firmware filenames in the
+  installer ReadMe, including the four adapters added in 1.47.
+
 ## Development build 1.48 (27 Dec 2026)
 
 * Match device-row backgrounds and text to the Devices dialog colour.
