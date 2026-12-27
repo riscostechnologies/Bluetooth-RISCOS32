@@ -21,13 +21,13 @@ Bluetooth adapter or supported built-in radios. Version 1.50 (development).
 
 ## Download and install
 
-The repository contains development version 1.50. It recognises Bluetooth
-service UUIDs in 32- and 128-bit advertising lists and standard HID
-characteristics encoded as 128-bit UUIDs. These changes have host simulations;
-physical-device testing is still needed. The currently published installer is
-version 1.49.
+Version 1.50 recognises Bluetooth service UUIDs in 32- and 128-bit
+advertising and inquiry lists, as well as standard HID characteristics
+encoded as 128-bit UUIDs. Host simulations cover scanning, report-mode mice,
+boot-mode keyboards and cached reconnects; physical-device testing is still
+needed.
 
-Download [Bluetooth 1.49 development](https://www.riscostechnologies.co.uk/downloads/Bluetooth-1.49-dev.zip),
+Download [Bluetooth 1.50 development](https://www.riscostechnologies.co.uk/downloads/Bluetooth-1.50-dev.zip),
 unpack the archive on RISC OS and double-click `!Install`. The
 [downloads page](https://www.riscostechnologies.co.uk/content/downloads/miscellaneous#bluetooth-091)
 also offers the earlier 1.03 release.
@@ -37,7 +37,6 @@ the installer ReadMe. It retains the 1.48 device-list background fix and
 short-event checks during discovery and pairing, alongside the wider adapter
 and input support described below. These development changes have host tests;
 the newer chipset paths still need physical RISC OS testing.
-
 
 Tested on a Raspberry Pi CM4 under RISC OS 5.31 with a TP-Link UB400
 (CSR8510) adapter. Realtek RTL8761B adapters, such as the TP-Link UB4A and
