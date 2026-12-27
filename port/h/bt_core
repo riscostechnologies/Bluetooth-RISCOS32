@@ -75,6 +75,9 @@ typedef struct btc_device
 #define BTC_GATT_INPUTS 4
 /* Older caches may omit inputs whose descriptors required multiple replies. */
 #define BTC_HID_CACHE_LE 8u
+/* Values 0x21..0x2f are LE caches with an indication bit per input.
+ * They reuse the version byte and leave the on-disk bond layout unchanged. */
+#define BTC_HID_CACHE_LE_IND_BASE 0x20u
 #define BTC_HID_CACHE_CLASSIC 6u
 typedef struct btc_gatt_cache
 {

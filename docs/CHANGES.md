@@ -1,5 +1,16 @@
 # BluetoothVoice changes
 
+## Development build 1.42 (27 Dec 2026)
+
+* Support indication-only Low Energy input and Battery Level characteristics,
+  while preferring notifications when both modes are advertised.
+* Preserve each input report's subscription mode in the existing bond layout;
+  validate the saved flags before using a cache.
+* Retry indication confirmations when the link queue is full, and avoid
+  discarding cached HID handles for known input or battery indications.
+* Host simulations cover indications, mixed modes, reconnect, invalid cache
+  flags and queue congestion. Physical-device testing remains outstanding.
+
 ## Development build 1.41 (27 Dec 2026)
 
 * Retry Low Energy HID and battery setup requests when the link transmit

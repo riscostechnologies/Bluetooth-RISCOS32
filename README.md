@@ -1,7 +1,7 @@
 # Bluetooth for RISC OS (32-bit)
 
 A Bluetooth host stack for 32-bit RISC OS 5 that works through a USB
-Bluetooth adapter or supported built-in radios. Version 1.41 (development).
+Bluetooth adapter or supported built-in radios. Version 1.42 (development).
 
 - **Audio:** plays the computer's sound through Bluetooth speakers and
   headphones (A2DP, SBC).
@@ -213,6 +213,13 @@ in order, and unsolicited responses do not advance discovery. A prolonged
 queue blockage stops setup; an optional battery search is abandoned without
 disconnecting an established input device. Host simulations cover these
 cases; physical-device testing is still needed.
+
+Low Energy input and Battery Level characteristics can also use indications.
+The stack selects the advertised subscription mode, confirms indications
+and retries confirmations if the link queue is full. Bonded input devices
+retain their subscription modes across reconnects without changing the bond
+file layout. This compatibility path has host simulations and needs physical
+device testing.
 
 Battery Service discovery follows additional characteristic and descriptor
 responses, including expanded Bluetooth UUIDs. Notification setup is limited

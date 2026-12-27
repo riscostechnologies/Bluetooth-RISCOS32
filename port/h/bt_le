@@ -92,7 +92,8 @@ typedef struct btp_le
     uint8_t waiting_opcode, reading_reference, report_mode, drop, secure_retries, encrypted, keys_sent, from_cache;
     /* Setup uses at most a protocol-mode command followed by one request. */
     uint8_t att_pending_count, att_pending_len[2], att_pending[2][9];
-    uint32_t att_pending_since;
+    uint8_t att_confirm_pending;
+    uint32_t att_pending_since, att_confirm_since;
     uint32_t drop_at;                  /* disconnect a failed link then */
     uint16_t map_value, map_offset;
     btv_hid_map map;
@@ -110,7 +111,7 @@ typedef struct btp_le
     /* Battery Service (0x180F), found once the device is set up. */
     uint8_t bat_state;
     uint8_t battery;                  /* percent, or 0xff not known */
-    uint8_t bat_notify;               /* the characteristic notifies */
+    uint8_t bat_notify;               /* CCCD value: 0 off, 1 notify, 2 indicate */
     uint16_t bat_service_end, bat_end, bat_cursor, bat_previous_value, bat_value, bat_cccd;
     uint32_t bat_at;
 } btp_le;

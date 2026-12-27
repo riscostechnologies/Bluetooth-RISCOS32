@@ -158,6 +158,7 @@ static void fail(btc_core *core, btp_le *l, uint32_t error)
 {
     sc_release(core, l);
     l->att_pending_count = 0;
+    l->att_confirm_pending = 0;
     l->waiting_opcode = 0;
     l->error = error;
     detach_all(core, l);
@@ -246,7 +247,8 @@ static int att_send(btc_core *core, btp_le *l, const uint8_t *data,
     if (data == NULL || bytes == 0 || bytes > sizeof(l->att_pending[0]) ||
         slot >= 2)
     { fail(core, l, 0x26); return 0; }
-    if (slot == 0) result = att_submit(core, l, data, bytes);
+    if (slot == 0 && !l->att_confirm_pending)
+        result = att_submit(core, l, data, bytes);
     if (result == 1) return 1;
     if (result < 0) { fail(core, l, 0x26); return 0; }
     if (slot == 0) l->att_pending_since = core->now;
@@ -980,9 +982,16 @@ static void start_mtu(btc_core *core, btp_le *l, int cached);
  * cached set can omit an input. Refresh once without discarding the bond. */
 static int cache_usable(const btc_key *key)
 {
+    unsigned int indication_mask;
     if (key == NULL) return 0;
-    if (key->gatt.valid != BTC_HID_CACHE_LE || key->gatt.count == 0 ||
-        key->gatt.count > BTC_GATT_INPUTS) return 0;
+    if (key->gatt.count == 0 || key->gatt.count > BTC_GATT_INPUTS) return 0;
+    if (key->gatt.valid != BTC_HID_CACHE_LE)
+    {
+        if ((key->gatt.valid & 0xf0u) != BTC_HID_CACHE_LE_IND_BASE) return 0;
+        indication_mask = key->gatt.valid & 0x0fu;
+        if (indication_mask == 0 || indication_mask >= (1u << key->gatt.count))
+            return 0;
+    }
     if (key->gatt.map.fields_used > BTV_HIDMAP_FIELDS ||
         key->gatt.extras.consumer_used > 2) return 0;
     return 1;
@@ -1061,6 +1070,13 @@ static int wants_notifications(const btp_le *l,
     if (l->report_mode)
         return c->uuid == UUID_REPORT && c->report_type == 1 && c->want;
     return c->uuid == UUID_BOOT_KEYBOARD_IN || c->uuid == UUID_BOOT_MOUSE_IN;
+}
+
+/* Prefer notifications when both properties are offered. A zero property is
+ * retained as the old notification fallback for imperfect or cached data. */
+static uint16_t subscription_value(uint8_t properties)
+{
+    return (properties & 0x20u) && !(properties & 0x10u) ? 2u : 1u;
 }
 
 /* Characteristics whose descriptors are read at discovery: every Report
@@ -1289,7 +1305,7 @@ static void subscribe_next(btc_core *core, btp_le *l)
             uint8_t p[5];
             p[0] = ATT_WRITE_REQUEST;
             write16(p + 1, c->cccd);
-            write16(p + 3, 0x0001);  /* notifications */
+            write16(p + 3, subscription_value(c->properties));
             att_send(core, l, p, 5);
             return;
         }
@@ -1405,7 +1421,8 @@ static int bat_data(btc_core *core, btp_le *l, const uint8_t *p, size_t bytes)
         p[0] != ATT_READ_RESPONSE && p[0] != ATT_WRITE_RESPONSE)
         return 0;
     /* A stray response must not end or advance this transaction. */
-    if ((p[0] == ATT_ERROR && (bytes < 5 || p[1] != l->waiting_opcode)) ||
+    if (l->waiting_opcode == 0 ||
+        (p[0] == ATT_ERROR && (bytes < 5 || p[1] != l->waiting_opcode)) ||
         (p[0] != ATT_ERROR && p[0] != (uint8_t)(l->waiting_opcode + 1u)))
         return 1;
     l->waiting_opcode = 0;
@@ -1464,7 +1481,8 @@ static int bat_data(btc_core *core, btp_le *l, const uint8_t *p, size_t bytes)
             if (!l->bat_value && descriptor_uuid(p + offset + 5, width == 7 ? 1 : 2) == UUID_BATTERY_LEVEL)
             {
                 l->bat_value = value;
-                l->bat_notify = (p[offset + 2] & 0x10u) != 0;
+                l->bat_notify = (p[offset + 2] & 0x30u) ?
+                    (uint8_t)subscription_value(p[offset + 2]) : 0;
                 if (!l->bat_notify) { bat_read(core, l); return 1; }
             }
             last = declaration;
@@ -1509,7 +1527,7 @@ static int bat_data(btc_core *core, btp_le *l, const uint8_t *p, size_t bytes)
         {
             q[0] = ATT_WRITE_REQUEST;
             write16(q + 1, l->bat_cccd);
-            write16(q + 3, 0x0001);
+            write16(q + 3, l->bat_notify);
             l->bat_state = BTP_BAT_ENABLE;
             att_send(core, l, q, 5);
         }
@@ -1527,12 +1545,13 @@ static int bat_data(btc_core *core, btp_le *l, const uint8_t *p, size_t bytes)
 static void save_cache(btc_core *core, btp_le *l)
 {
     btc_key *key;
-    unsigned int i, n = 0;
+    unsigned int i, n = 0, indications = 0;
     if (!l->report_mode || l->from_cache) return;
     key = key_for(core, core->links[l->link].address);
     if (key == 0) return;
     for (i = 0; i < l->char_count; ++i)
-        if (l->chars[i].uuid == UUID_REPORT && l->chars[i].want) ++n;
+        if (l->chars[i].uuid == UUID_REPORT && l->chars[i].want)
+            ++n;
     if (n == 0 || n > BTC_GATT_INPUTS)
     {
         if (key->gatt.valid)
@@ -1553,6 +1572,7 @@ static void save_cache(btc_core *core, btp_le *l)
         key->gatt.value[n] = c->value;
         key->gatt.cccd[n] = c->cccd;
         key->gatt.report_id[n] = c->report_id;
+        if (subscription_value(c->properties) == 2) indications |= 1u << n;
         ++n;
     }
     key->gatt.count = (uint8_t)n;
@@ -1560,7 +1580,8 @@ static void save_cache(btc_core *core, btp_le *l)
     key->gatt.keyboard_out = l->keyboard_out;
     key->gatt.map = l->map;
     key->gatt.extras = l->extras;
-    key->gatt.valid = BTC_HID_CACHE_LE;
+    key->gatt.valid = (uint8_t)(indications ? BTC_HID_CACHE_LE_IND_BASE | indications :
+                                              BTC_HID_CACHE_LE);
     ++core->keys_generation;
     btc_note("GATT handles kept with the bond, inputs", n);
 }
@@ -1589,6 +1610,8 @@ static void use_cache(btc_core *core, btp_le *l, btc_key *key)
         c->value = key->gatt.value[i];
         c->cccd = key->gatt.cccd[i];
         c->report_id = key->gatt.report_id[i];
+        c->properties = (key->gatt.valid != BTC_HID_CACHE_LE &&
+                         (key->gatt.valid & (1u << i))) ? 0x20 : 0x10;
         c->report_type = 1;
         c->want = 1;
     }
@@ -1779,8 +1802,8 @@ static int record_characteristic(btp_le *l, const uint8_t *e, unsigned int lengt
     {
     case UUID_REPORT_MAP: l->map_value = c->value; break;
     case UUID_REPORT:
-        /* Until the Report Reference says otherwise: notify means input. */
-        c->report_type = (c->properties & 0x10u) ? 1 : 2;
+        /* Until the Report Reference says otherwise: an event means input. */
+        c->report_type = (c->properties & 0x30u) ? 1 : 2;
         break;
     case UUID_PROTOCOL_MODE: l->protocol_mode = c->value; break;
     case UUID_BOOT_KEYBOARD_IN: l->keyboard_in = c->value; break;
@@ -1923,6 +1946,18 @@ static void att_server(btc_core *core, btp_le *l, const uint8_t *p,
     (void)btc_le_send(core, l->link, CID_ATT, reply, 5);
 }
 
+/* Indications for input or battery values are not Service Changed events. */
+static int known_indication(const btp_le *l, uint16_t handle)
+{
+    unsigned int i;
+    if (handle == l->bat_value || handle == l->keyboard_in ||
+        handle == l->mouse_in) return 1;
+    if (l->report_mode)
+        for (i = 0; i < l->char_count; ++i)
+            if (l->chars[i].want && l->chars[i].value == handle) return 1;
+    return 0;
+}
+
 static void att_data(btc_core *core, btp_le *l, const uint8_t *p,
                      size_t bytes)
 {
@@ -1955,8 +1990,14 @@ static void att_data(btc_core *core, btp_le *l, const uint8_t *p,
     case ATT_INDICATE:
     {
         uint8_t confirm = ATT_CONFIRM;
-        /* Service Changed (GATT 2A05) is an indication: the handles we kept
-         * may be wrong now. */
+        int result;
+        uint16_t handle;
+        if (bytes < 3 || (handle = read16(p + 1)) == 0 || l->att_confirm_pending)
+            return;
+        /* Unknown indications may be Service Changed (GATT 2A05). Until
+         * that characteristic is discovered, conservatively invalidate the
+         * cache only for indications we cannot identify. */
+        if (!known_indication(l, handle))
         {
             btc_key *key = key_for(core, core->links[l->link].address);
             if (key != 0 && key->gatt.valid)
@@ -1967,7 +2008,13 @@ static void att_data(btc_core *core, btp_le *l, const uint8_t *p,
             }
         }
         notification(core, l, p, bytes);
-        (void)btc_le_send(core, l->link, CID_ATT, &confirm, 1);
+        result = btc_le_send(core, l->link, CID_ATT, &confirm, 1);
+        if (result == 0)
+        {
+            l->att_confirm_pending = 1;
+            l->att_confirm_since = core->now;
+        }
+        else if (result < 0) fail(core, l, 0x26);
         return;
     }
     case ATT_FIND_BY_VALUE_RESPONSE:
@@ -2187,6 +2234,18 @@ void btp_le_pump(btc_core *core)
             core->links[index].le)
             connecting = 1;
         if (!l->active) continue;
+        if (l->att_confirm_pending)
+        {
+            uint8_t confirm = ATT_CONFIRM;
+            if ((uint32_t)(core->now - l->att_confirm_since) >= STEP_TIMEOUT_MS)
+                fail(core, l, 0x26);
+            else
+            {
+                int result = btc_le_send(core, l->link, CID_ATT, &confirm, 1);
+                if (result == 1) l->att_confirm_pending = 0;
+                else if (result < 0) fail(core, l, 0x26);
+            }
+        }
         if (l->att_pending_count &&
             (uint32_t)(core->now - l->att_pending_since) >= STEP_TIMEOUT_MS)
         {
@@ -2201,7 +2260,7 @@ void btp_le_pump(btc_core *core)
             else
                 fail(core, l, 0x26);
         }
-        if (l->att_pending_count && l->state != BTP_LE_FAILED)
+        if (l->att_pending_count && !l->att_confirm_pending && l->state != BTP_LE_FAILED)
             att_flush(core, l);
         if (l->state == BTP_LE_MTU && !l->mtu_pending)
             try_mtu(core, l);
@@ -2222,10 +2281,10 @@ void btp_le_pump(btc_core *core)
         }
         if (l->bat_state == BTP_BAT_WAIT && l->state == BTP_LE_READY &&
             (int32_t)(core->now - l->bat_at) >= 0 && l->waiting_opcode == 0 &&
-            l->att_pending_count == 0)
+            l->att_pending_count == 0 && !l->att_confirm_pending)
             bat_start(core, l);
         if (l->keyboard && l->keyboard_out != 0 && l->state == BTP_LE_READY &&
-            l->att_pending_count == 0)
+            l->att_pending_count == 0 && !l->att_confirm_pending)
         {
             uint32_t flags = btp_hid_riscos.led_flags;
             uint8_t leds = btv_hid_keyboard_leds(flags);

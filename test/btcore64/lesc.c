@@ -573,7 +573,8 @@ static uint8_t multi_keyboard_map[128];
 static unsigned int multi_reports;
 static const uint8_t *cur_map = mouse_map;
 static unsigned int cur_map_len = sizeof mouse_map;
-static unsigned int blob_reads, cccd_writes, cccd_handles[8], protocol_writes;
+static unsigned int blob_reads, cccd_writes, cccd_handles[8], cccd_values[8], protocol_writes;
+static unsigned int hid_properties_override, hid_properties_second_override, confirmations;
 static uint8_t protocol_value;
 static unsigned int fail_map_read, cccd_error_once;
 static unsigned int peer_mtu, negotiated_mtu, mtu_requests, mtu_responses, mtu_mode;
@@ -654,7 +655,12 @@ static void att_from_host(const uint8_t *p, unsigned int n)
 				if ((r[1] && r[1] != width) || len + width > negotiated_mtu) break;
 				r[1] = (uint8_t)width;
 				r[len++] = (uint8_t)attrs[i].handle; r[len++] = (uint8_t)(attrs[i].handle >> 8);
-				memcpy(r + len, attrs[i].value, attrs[i].n); len += attrs[i].n;
+				memcpy(r + len, attrs[i].value, attrs[i].n);
+				if (attrs[i].handle == 0x29 && hid_properties_override)
+					r[len] = (uint8_t)hid_properties_override;
+				if (attrs[i].handle == 0x2d && hid_properties_second_override)
+					r[len] = (uint8_t)hid_properties_second_override;
+				len += attrs[i].n;
 			}
 		if (len > 2) att_reply(r, len); else att_error(0x08, a, 0x0a);
 		break;
@@ -739,7 +745,7 @@ static void att_from_host(const uint8_t *p, unsigned int n)
 		break;
 	case 0x12:                                /* Write Request */
 		h = (uint16_t)(p[1] | p[2] << 8);
-		if (cccd_writes < 8) cccd_handles[cccd_writes] = h;
+		if (cccd_writes < 8) { cccd_handles[cccd_writes] = h; cccd_values[cccd_writes] = p[3] | p[4] << 8; }
 		cccd_writes++;
 		if (cccd_error_once) {
 			cccd_error_once = 0;
@@ -752,6 +758,9 @@ static void att_from_host(const uint8_t *p, unsigned int n)
 	case 0x52:                                /* Write Command */
 		h = (uint16_t)(p[1] | p[2] << 8);
 		if (h == H_PROTOCOL) { protocol_writes++; protocol_value = p[3]; }
+		break;
+	case 0x1e:                                /* Indication Confirmation */
+		confirmations++;
 		break;
 	default:
 		att_error(p[0], 0, 0x06);
@@ -776,6 +785,14 @@ static void notify(uint16_t handle, const uint8_t *d, unsigned int n)
 	r[0] = 0x1b; r[1] = (uint8_t)handle; r[2] = (uint8_t)(handle >> 8);
 	memcpy(r + 3, d, n);
 	push_acl(4, r, n + 3);
+}
+
+static void indicate(uint16_t handle, const uint8_t *d, unsigned int n)
+{
+    uint8_t r[517];
+    r[0] = 0x1d; r[1] = (uint8_t)handle; r[2] = (uint8_t)(handle >> 8);
+    memcpy(r + 3, d, n);
+    push_acl(4, r, n + 3);
 }
 
 /* Split a notification across controller ACL packets, as a 27-byte LE
@@ -822,6 +839,7 @@ static void reset_world(void)
 	round_seen = 0; mismatches = 0; first_mismatch[0] = 0;
 	pairing_requests = pairing_failed_seen = pk_seen = nonces_seen = confirms_seen = 0;
 	blob_reads = cccd_writes = protocol_writes = 0;
+	hid_properties_override = hid_properties_second_override = confirmations = 0;
 	fail_map_read = 0;
 	peer_mtu = negotiated_mtu = 23; mtu_requests = mtu_responses = mtu_mode = 0;
 	bad_characteristics = 0;
@@ -1057,7 +1075,8 @@ static void att_queue_recovery(void)
     CHECK("battery discovery also retains an unsent request",
           le()->bat_state == BTP_BAT_SERVICE && le()->att_pending_count == 1 && le()->waiting_opcode == 0);
     btp_le_data(&core, 0, 4, service, sizeof service);
-    CHECK("a premature battery response is ignored", le()->bat_state == BTP_BAT_SERVICE);
+    btp_le_data(&core, 0, 4, (const uint8_t[]){0x01, 0, 0, 0, 0x0a}, 5);
+    CHECK("premature battery responses and zero-opcode errors are ignored", le()->bat_state == BTP_BAT_SERVICE);
     link->tx_used = 0; btp_le_pump(&core);
     CHECK("battery discovery retries and records the submitted request",
           le()->att_pending_count == 0 && le()->waiting_opcode == 0x06 && link->tx[6] == 0x06 &&
@@ -1875,6 +1894,103 @@ static void battery_complex_discovery(void)
     mouse_checks();
 }
 
+static void indications(void)
+{
+    static const uint8_t mouse[] = { 0x05, 0, 0xd4, 0xfe, 0xc8, 0, 0xff, 2 };
+    static const uint8_t level[] = { 55 };
+    static const uint8_t dropped[] = { 0x05, 4, 0, HANDLE & 0xff, HANDLE >> 8, 0x13 };
+    uint8_t indication[3 + sizeof mouse];
+    btc_key *key;
+    btc_link *link;
+    unsigned int events, start;
+
+    reset_world(); scenario = JUST_WORKS; hid_properties_override = 0x22;
+    connect_and_drive(); key = btc_key_find(&core, PEER);
+    CHECK("indication-only HID input is enabled with the indication CCCD bit",
+          le()->state == BTP_LE_READY && le()->report_mode && cccd_writes == 1 &&
+          cccd_handles[0] == H_MOUSE_CCCD && cccd_values[0] == 2);
+    CHECK("indication-only HID keeps its bond and indication mode in the existing cache layout",
+          key && key->le && key->gatt.valid == (BTC_HID_CACHE_LE_IND_BASE | 1) && key->gatt.count == 1);
+    indicate(H_MOUSE_IN, mouse, sizeof mouse); pump(6);
+    CHECK("an indicated HID report reaches the pointer and is confirmed",
+          mouse_events == 1 && last_mouse.dx == -300 && last_mouse.dy == 200 && confirmations == 1);
+    push_event(dropped, sizeof dropped); pump(10);
+    cccd_writes = blob_reads = pairing_requests = 0; identity_sent = 1;
+    (void)btc_connect(&core, PEER, 1, PEER_TYPE, BTC_PROFILE_LE_HID); drive(1500);
+    CHECK("an indicated input reconnects from cache with its indication mode",
+          le()->state == BTP_LE_READY && le()->from_cache && pairing_requests == 0 &&
+          blob_reads == 0 && cccd_writes == 1 && cccd_values[0] == 2);
+    key = btc_key_find(&core, PEER); key->gatt.valid = BTC_HID_CACHE_LE_IND_BASE | 2;
+    push_event(dropped, sizeof dropped); pump(10);
+    cccd_writes = blob_reads = pairing_requests = 0; identity_sent = 1;
+    (void)btc_connect(&core, PEER, 1, PEER_TYPE, BTC_PROFILE_LE_HID); drive(1500);
+    CHECK("invalid indication bits rediscover without discarding the bond",
+          le()->state == BTP_LE_READY && !le()->from_cache && pairing_requests == 0 && blob_reads > 0 &&
+          cccd_values[0] == 2 && key->gatt.valid == (BTC_HID_CACHE_LE_IND_BASE | 1));
+
+    reset_world(); scenario = JUST_WORKS; hid_properties_override = 0x32;
+    connect_and_drive(); key = btc_key_find(&core, PEER);
+    CHECK("a device offering both modes uses notifications and retains its cache",
+          le()->state == BTP_LE_READY && cccd_values[0] == 1 && key && key->gatt.valid == BTC_HID_CACHE_LE);
+
+    reset_world(); scenario = JUST_WORKS; cur_map = split_mouse_map; cur_map_len = sizeof split_mouse_map;
+    hid_properties_second_override = 0x22; connect_and_drive(); key = btc_key_find(&core, PEER);
+    CHECK("a mixed input device saves one indication bit per report",
+          le()->state == BTP_LE_READY && cccd_writes == 3 && cccd_values[0] == 1 &&
+          cccd_values[1] == 2 && cccd_values[2] == 1 && key && key->gatt.count == 3 &&
+          key->gatt.valid == (BTC_HID_CACHE_LE_IND_BASE | 2));
+    push_event(dropped, sizeof dropped); pump(10);
+    cccd_writes = blob_reads = pairing_requests = 0; identity_sent = 1;
+    (void)btc_connect(&core, PEER, 1, PEER_TYPE, BTC_PROFILE_LE_HID); drive(1500);
+    CHECK("cached mixed input reports restore their own notification or indication mode",
+          le()->state == BTP_LE_READY && le()->from_cache && pairing_requests == 0 && blob_reads == 0 &&
+          cccd_writes == 3 && cccd_values[0] == 1 && cccd_values[1] == 2 && cccd_values[2] == 1);
+
+    reset_world(); scenario = JUST_WORKS; bas_present = 1;
+    make_battery_database(1, 1, 0); battery_decl[0] = 0x22;
+    connect_and_drive(); pump(150); key = btc_key_find(&core, PEER);
+    CHECK("indication-only battery level is read and enabled with indication",
+          le()->state == BTP_LE_READY && le()->battery == 77 && le()->bat_state == BTP_BAT_DONE &&
+          cccd_writes == 2 && cccd_handles[1] == 0x59 && cccd_values[1] == 2);
+    indicate(0x51, level, sizeof level); pump(6);
+    CHECK("an indicated battery update is confirmed without discarding the HID cache",
+          le()->battery == 55 && confirmations == 1 && key && key->gatt.valid == BTC_HID_CACHE_LE);
+
+    /* A confirmation is independent of a pending client request and must
+     * have priority if only one short PDU fits into the link queue. */
+    le()->bat_state = BTP_BAT_WAIT; le()->bat_at = core.now;
+    link = &core.links[0]; link->tx_used = BTC_TX_BYTES;
+    btp_le_pump(&core);
+    CHECK("battery request is held while the link queue is congested", le()->att_pending_count == 1);
+    indication[0] = 0x1d; indication[1] = H_MOUSE_IN; indication[2] = 0;
+    memcpy(indication + 3, mouse, sizeof mouse); events = mouse_events;
+    btp_le_data(&core, 0, 4, indication, sizeof indication);
+    btp_le_data(&core, 0, 4, indication, sizeof indication);
+    CHECK("a blocked confirmation retains one input and suppresses duplicate delivery",
+          le()->att_confirm_pending && mouse_events == events + 1 && key->gatt.valid == BTC_HID_CACHE_LE);
+    start = BTC_TX_BYTES - 7; link->tx_used = (uint16_t)start; btp_le_pump(&core);
+    CHECK("confirmation is queued before a waiting battery request",
+          !le()->att_confirm_pending && le()->att_pending_count == 1 && link->tx_used == BTC_TX_BYTES &&
+          link->tx[start+6] == 0x1e);
+    link->tx_used = 0; btp_le_pump(&core);
+    CHECK("the battery request proceeds after the confirmation",
+          !le()->att_pending_count && le()->waiting_opcode == 0x06 && link->tx[6] == 0x06);
+
+    /* Unknown indications remain a conservative Service Changed fallback. */
+    link->tx_used = 0; btp_le_data(&core, 0, 4, (const uint8_t[]){0x1d,0x70,0}, 3);
+    CHECK("an unknown indication invalidates cached handles and is confirmed",
+          !key->gatt.valid && link->tx_used == 7 && link->tx[6] == 0x1e);
+    key->gatt.valid = BTC_HID_CACHE_LE; link->tx_used = 0;
+    btp_le_data(&core, 0, 4, (const uint8_t[]){0x1d,0x70}, 2);
+    CHECK("a truncated indication neither invalidates the cache nor queues confirmation",
+          key->gatt.valid == BTC_HID_CACHE_LE && link->tx_used == 0);
+    link->tx_used = BTC_TX_BYTES;
+    btp_le_data(&core, 0, 4, indication, sizeof indication);
+    core.now += 30000u; btp_le_pump(&core);
+    CHECK("an indefinitely blocked confirmation fails and clears the connection state",
+          le()->state == BTP_LE_FAILED && !le()->att_confirm_pending && !le()->att_pending_count && le()->drop);
+}
+
 static void unreadable_map(void)
 {
 	printf("a device whose Report Map cannot be read\n");
@@ -2260,6 +2376,7 @@ int main(void)
 	extras_over_le();
 	battery();
 	battery_complex_discovery();
+	indications();
 	unreadable_map();
 	page_during_le_setup();
 	always_insufficient();
