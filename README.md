@@ -1,7 +1,7 @@
 # Bluetooth for RISC OS (32-bit)
 
 A Bluetooth host stack for 32-bit RISC OS 5 that works through a USB
-Bluetooth adapter or supported built-in radios. Version 1.35 (development).
+Bluetooth adapter or supported built-in radios. Version 1.36 (development).
 
 - **Audio:** plays the computer's sound through Bluetooth speakers and
   headphones (A2DP, SBC).
@@ -178,19 +178,19 @@ simultaneous consumer usages are decoded; currently volume up, volume down
 and mute have desktop actions. This change is tested in host simulations for
 classic and Low Energy input; physical-device testing is still needed.
 
-Older cached keyboard layouts that contain modifiers but no recognised keys
-are read again without removing the bond. Existing ordinary keyboard and mouse
-caches remain usable. Controller layouts with a misread unsigned range are
-also refreshed without removing the bond. A keyboard offering both an array and
-a bitmap, or media keys omitted from an older cached layout, may need to be
-re-paired before that layout is read again.
+Older cached keyboard layouts that contain modifiers but no recognised keys,
+and controller layouts with a misread unsigned range, are refreshed without
+removing the bond. Some classic keyboards offering both an array and a bitmap,
+or media keys omitted from an older cached layout, may need to be re-paired.
 
 Low Energy devices with more than four input report characteristics are
 rediscovered on reconnect, so no report is lost from a partially saved cache.
-Older ambiguous caches are refreshed without removing the bond. Discovery
-also skips unrelated characteristics while retaining the boundaries needed
-to find each HID report's descriptors. These paths have host simulations;
-physical-device testing is pending.
+Earlier Low Energy caches are refreshed once without removing the bond.
+Discovery skips unrelated characteristics while retaining the boundaries
+needed to find each HID report's descriptors, and follows additional responses
+when descriptor UUID sizes differ or a response is full, as specified by
+[Bluetooth GATT](https://www.bluetooth.com/wp-content/uploads/Files/Specification/HTML/Core-61/out/en/host/generic-attribute-profile--gatt-.html).
+These paths have host simulations; physical-device testing is pending.
 
 If an adapter is detected but does not start, double-click `BTReport` inside
 the installed `!Bluetooth` and send the resulting report. When the

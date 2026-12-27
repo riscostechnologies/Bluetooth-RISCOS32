@@ -73,9 +73,8 @@ typedef struct btc_device
  * enabling the input reports (HID over GATT 1.0, 3.x: a bonded client may
  * rely on cached handles until Service Changed says otherwise). */
 #define BTC_GATT_INPUTS 4
-/* Earlier caches can contain omitted bitmap keys, misread axis ranges or
- * silently truncated sets of four input handles. */
-#define BTC_HID_CACHE_LE 7u
+/* Older caches may omit inputs whose descriptors required multiple replies. */
+#define BTC_HID_CACHE_LE 8u
 #define BTC_HID_CACHE_CLASSIC 6u
 typedef struct btc_gatt_cache
 {

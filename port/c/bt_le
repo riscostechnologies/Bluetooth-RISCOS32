@@ -930,41 +930,16 @@ void btp_le_encryption(btc_core *core, uint8_t link, uint8_t status)
 static void use_cache(btc_core *core, btp_le *l, btc_key *key);
 static void start_mtu(btc_core *core, btp_le *l, int cached);
 
-static int cache_has_id(const btc_gatt_cache *cache, uint8_t id)
-{
-    unsigned int i;
-    for (i = 0; i < cache->count; ++i)
-        if (cache->report_id[i] == id) return 1;
-    return 0;
-}
-
-/* Version 5 and earlier could cache only the first four reports while
- * marking the set complete, or omit a report after many characteristics.
- * Refresh ambiguous caches once without changing the stored bond format. */
+/* Earlier versions did not continue descriptor discovery, so even a small
+ * cached set can omit an input. Refresh once without discarding the bond. */
 static int cache_usable(const btc_key *key)
 {
-    uint8_t version, count;
-    unsigned int i;
     if (key == NULL) return 0;
-    version = key->gatt.valid;
-    count = key->gatt.count;
-    if (count == 0 || count > BTC_GATT_INPUTS) return 0;
+    if (key->gatt.valid != BTC_HID_CACHE_LE || key->gatt.count == 0 ||
+        key->gatt.count > BTC_GATT_INPUTS) return 0;
     if (key->gatt.map.fields_used > BTV_HIDMAP_FIELDS ||
         key->gatt.extras.consumer_used > 2) return 0;
-    if (version == BTC_HID_CACHE_LE) return 1;
-    if (count == BTC_GATT_INPUTS) return 0;
-    for (i = 0; i < key->gatt.map.fields_used; ++i)
-        if (key->gatt.map.fields[i].kind != BTV_HIDF_NONE &&
-            !cache_has_id(&key->gatt, key->gatt.map.fields[i].report_id)) return 0;
-    for (i = 0; i < key->gatt.extras.consumer_used; ++i)
-        if (key->gatt.extras.consumer[i].kind != BTV_XC_NONE &&
-            !cache_has_id(&key->gatt, key->gatt.extras.consumer[i].id)) return 0;
-    if (key->gatt.extras.pad_used &&
-        !cache_has_id(&key->gatt, key->gatt.extras.pad_id)) return 0;
-    if (version == 5) return 1;
-    return (version == 1 || version == 3) &&
-           (version != 1 || !btv_hid_map_legacy_needs_refresh(&key->gatt.map)) &&
-           !btv_hid_extras_legacy_needs_refresh(&key->gatt.extras);
+    return 1;
 }
 
 void btp_le_secured(btc_core *core, uint8_t link)
@@ -1052,6 +1027,7 @@ static int needs_descriptors(const btp_le_characteristic *c)
 
 static void start_map(btc_core *core, btp_le *l);
 static void finish_discovery(btc_core *core, btp_le *l);
+static void find_descriptors(btc_core *core, btp_le *l);
 
 static void subscribe_next(btc_core *core, btp_le *l);
 static void save_cache(btc_core *core, btp_le *l);
@@ -1059,6 +1035,31 @@ static void save_cache(btc_core *core, btp_le *l);
  * advertisement-triggered connection wait, longer each time, 2 s to 10 s. */
 static unsigned int quick_fails;
 static uint32_t retry_after;
+
+static void descriptor_request(btc_core *core, btp_le *l)
+{
+    uint8_t p[5];
+    p[0] = ATT_FIND_INFO_REQUEST;
+    write16(p + 1, l->descriptor_cursor);
+    write16(p + 3, characteristic_end(l, l->descriptor_index));
+    att_send(core, l, p, sizeof p);
+}
+
+static void descriptor_done(btc_core *core, btp_le *l)
+{
+    btp_le_characteristic *c = &l->chars[l->descriptor_index];
+    if (c->uuid == UUID_REPORT && c->reference != 0)
+    {
+        uint8_t p[3];
+        p[0] = ATT_READ_REQUEST;
+        write16(p + 1, c->reference);
+        l->reading_reference = 1;
+        att_send(core, l, p, sizeof p);
+        return;
+    }
+    ++l->descriptor_index;
+    find_descriptors(core, l);
+}
 
 static void find_descriptors(btc_core *core, btp_le *l)
 {
@@ -1069,12 +1070,9 @@ static void find_descriptors(btc_core *core, btp_le *l)
         uint16_t end = characteristic_end(l, l->descriptor_index);
         if (needs_descriptors(c) && c->value < end)
         {
-            uint8_t p[5];
-            p[0] = ATT_FIND_INFO_REQUEST;
-            write16(p + 1, (uint16_t)(c->value + 1u));
-            write16(p + 3, end);
+            l->descriptor_cursor = (uint16_t)(c->value + 1u);
             step(l, BTP_LE_DESCRIPTORS, core->now);
-            att_send(core, l, p, 5);
+            descriptor_request(core, l);
             return;
         }
         ++l->descriptor_index;
@@ -1086,6 +1084,57 @@ static void find_descriptors(btc_core *core, btp_le *l)
         return;
     }
     finish_discovery(core, l);
+}
+
+/* ATT may return a Bluetooth 16-bit UUID expanded into the base UUID. */
+static uint16_t descriptor_uuid(const uint8_t *p, unsigned int format)
+{
+    static const uint8_t base[12] = {
+        0xfb,0x34,0x9b,0x5f,0x80,0x00,0x00,0x80,0x00,0x10,0x00,0x00
+    };
+    if (format == 1) return read16(p);
+    if (memcmp(p, base, sizeof base) == 0 && p[14] == 0 && p[15] == 0)
+        return read16(p + 12);
+    return 0;
+}
+
+static void descriptor_response(btc_core *core, btp_le *l,
+                                const uint8_t *p, size_t bytes)
+{
+    btp_le_characteristic *c = &l->chars[l->descriptor_index];
+    uint16_t end = characteristic_end(l, l->descriptor_index), last = 0;
+    unsigned int width;
+    size_t offset;
+    if (bytes < 2 || (p[1] != 1 && p[1] != 2)) { fail(core, l, 0x25); return; }
+    width = p[1] == 1 ? 4u : 18u;
+    if (bytes == 2 || (bytes - 2u) % width != 0 || bytes > l->waiting_mtu)
+    { fail(core, l, 0x25); return; }
+    for (offset = 2; offset < bytes; offset += width)
+    {
+        uint16_t handle = read16(p + offset);
+        uint16_t uuid = descriptor_uuid(p + offset + 2, p[1]);
+        if (handle < l->descriptor_cursor || handle > end ||
+            (last != 0 && handle <= last))
+        { fail(core, l, 0x25); return; }
+        if (uuid == UUID_CCCD)
+        {
+            if (c->cccd != 0) { fail(core, l, 0x25); return; }
+            c->cccd = handle;
+        }
+        else if (uuid == UUID_REPORT_REFERENCE && c->uuid == UUID_REPORT)
+        {
+            if (c->reference != 0) { fail(core, l, 0x25); return; }
+            c->reference = handle;
+        }
+        last = handle;
+    }
+    if ((c->cccd && (c->uuid != UUID_REPORT || c->reference)) || last == end)
+        descriptor_done(core, l);
+    else
+    {
+        l->descriptor_cursor = (uint16_t)(last + 1u);
+        descriptor_request(core, l);
+    }
 }
 
 /* Report mode when the map is usable and has an input we can subscribe to,
@@ -1484,6 +1533,7 @@ static void att_error(btc_core *core, btp_le *l, const uint8_t *p,
         return;
     }
     if (l->state == BTP_LE_MTU) return; /* unrelated response */
+    if (l->state == BTP_LE_DESCRIPTORS && request != l->waiting_opcode) return;
     l->waiting_opcode = 0;
     if (l->from_cache && code != 0x05 && code != 0x0f &&
         l->state == BTP_LE_SUBSCRIBING)
@@ -1528,6 +1578,20 @@ static void att_error(btc_core *core, btp_le *l, const uint8_t *p,
         find_descriptors(core, l);
         break;
     case ATT_FIND_INFO_REQUEST:
+        if (l->state == BTP_LE_DESCRIPTORS && !l->reading_reference)
+        {
+            if (code == 0x0a) descriptor_done(core, l);
+            else
+            {
+                l->chars[l->descriptor_index].cccd = 0;
+                l->chars[l->descriptor_index].reference = 0;
+                ++l->descriptor_index;
+                find_descriptors(core, l);
+            }
+            break;
+        }
+        /* Other find-information errors follow the old fallback. */
+        /* fall through */
     case ATT_READ_REQUEST:
     case ATT_READ_BLOB_REQUEST:
         if (l->state == BTP_LE_MAP)
@@ -1819,30 +1883,10 @@ static void att_data(btc_core *core, btp_le *l, const uint8_t *p,
         return;
     }
     case ATT_FIND_INFO_RESPONSE:
-        if (bytes < 2 || l->state != BTP_LE_DESCRIPTORS) return;
+        if (l->state != BTP_LE_DESCRIPTORS || l->reading_reference ||
+            l->waiting_opcode != ATT_FIND_INFO_REQUEST) return;
         l->waiting_opcode = 0;
-        if (p[1] == 1)               /* 16-bit UUIDs */
-            for (offset = 2; offset + 4 <= bytes; offset += 4)
-            {
-                uint16_t uuid = read16(p + offset + 2);
-                if (uuid == UUID_CCCD)
-                    l->chars[l->descriptor_index].cccd = read16(p + offset);
-                else if (uuid == UUID_REPORT_REFERENCE)
-                    l->chars[l->descriptor_index].reference =
-                        read16(p + offset);
-            }
-        if (l->chars[l->descriptor_index].reference != 0)
-        {
-            /* The Report Reference: report ID and type (HOGP 2.3.3.4). */
-            uint8_t r[3];
-            r[0] = ATT_READ_REQUEST;
-            write16(r + 1, l->chars[l->descriptor_index].reference);
-            l->reading_reference = 1;
-            att_send(core, l, r, 3);
-            return;
-        }
-        ++l->descriptor_index;
-        find_descriptors(core, l);
+        descriptor_response(core, l, p, bytes);
         return;
     case ATT_READ_RESPONSE:
     case ATT_READ_BLOB_RESPONSE:

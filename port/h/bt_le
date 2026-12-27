@@ -84,7 +84,7 @@ typedef struct btp_le
     uint8_t tk[16], mrand[16], mconfirm[16], sconfirm[16], srand[16];
     uint8_t ltk[16], ediv[2], rand[8], irk[16], identity[7];
     /* GATT. */
-    uint16_t service_start, service_end, cursor;
+    uint16_t service_start, service_end, cursor, descriptor_cursor;
     uint16_t att_mtu, waiting_mtu;
     uint8_t mtu_done, mtu_pending, mtu_cached, mtu_peer_done;
     btp_le_characteristic chars[BTP_LE_MAX_CHARS];

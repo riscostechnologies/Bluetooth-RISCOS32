@@ -539,6 +539,9 @@ static const uint8_t long_uuid_decl[19] = { 0x02,0x2e,0 };
 static const uint8_t late_report_decl[5] = { 0x12,0x71,0,0x4d,0x2a };
 static const uint8_t late_report_ref[2] = { 2,1 };
 static unsigned int large_db_used;
+static struct attr paged_db[24];
+static unsigned int paged_db_used, expanded_descriptors, bad_info, find_requests;
+static uint16_t find_starts[64], find_ends[64];
 #define HID_FIRST 0x0020
 #define HID_LAST 0x0037
 #define H_MAP 0x0024
@@ -585,8 +588,8 @@ static void att_from_host(const uint8_t *p, unsigned int n)
 	uint8_t r[517];
 	unsigned int i, len;
 	uint16_t a, b, h, off;
-	const struct attr *attrs = large_db_used ? large_db : db;
-	unsigned int attr_count = large_db_used ? large_db_used : DB_COUNT;
+	const struct attr *attrs = paged_db_used ? paged_db : large_db_used ? large_db : db;
+	unsigned int attr_count = paged_db_used ? paged_db_used : large_db_used ? large_db_used : DB_COUNT;
 
 	switch (p[0]) {
 	case 0x02:                                /* Exchange MTU */
@@ -609,7 +612,7 @@ static void att_from_host(const uint8_t *p, unsigned int n)
 	case 0x06:                                /* Find By Type Value */
 		if (p[5] == 0x00 && p[6] == 0x28 && p[7] == 0x12 && p[8] == 0x18) {
 			r[0] = 0x07; r[1] = HID_FIRST; r[2] = 0;
-			r[3] = large_db_used ? 0x73 : multi_reports >= 5 ? 0x3f : multi_reports == 4 ? 0x3b : HID_LAST; r[4] = 0;
+			r[3] = paged_db_used ? 0x39 : large_db_used ? 0x73 : multi_reports >= 5 ? 0x3f : multi_reports == 4 ? 0x3b : HID_LAST; r[4] = 0;
 			att_reply(r, 5);
 		} else if (bas_present && p[5] == 0x00 && p[6] == 0x28 && p[7] == 0x0f && p[8] == 0x18) {
 			r[0] = 0x07; r[1] = 0x40; r[2] = 0; r[3] = 0x43; r[4] = 0;
@@ -641,11 +644,31 @@ static void att_from_host(const uint8_t *p, unsigned int n)
 		break;
 	case 0x04:                                /* Find Information */
 		a = (uint16_t)(p[1] | p[2] << 8); b = (uint16_t)(p[3] | p[4] << 8);
-		r[0] = 0x05; r[1] = 1; len = 2;
-		for (i = 0; i < attr_count && len + 4 <= negotiated_mtu; i++)
+		if (find_requests < 64) { find_starts[find_requests]=a; find_ends[find_requests]=b; }
+		find_requests++;
+		if (bad_info && find_requests==1) {
+			r[0]=0x05; r[1]=bad_info==1 ? 3 : 1;
+			r[2]=(uint8_t)a; r[3]=(uint8_t)(a>>8); r[4]=0x02; r[5]=0x29; len=6;
+			if (bad_info==2) len=5;
+			if (bad_info==3) { r[2]=(uint8_t)(a-1); r[3]=(uint8_t)((a-1)>>8); }
+			if (bad_info==4) { r[2]=(uint8_t)(b+1); r[3]=(uint8_t)((b+1)>>8); }
+			if (bad_info==5) { memcpy(r+6,r+2,4); len=10; }
+			if (bad_info==6) { for(i=1;i<6;++i) { memcpy(r+2+4*i,r+2,4); r[2+4*i]=(uint8_t)(a+i); } len=26; }
+			att_reply(r,len); break;
+		}
+		r[0] = 0x05; r[1] = 0; len = 2;
+		for (i = 0; i < attr_count; i++)
 			if (attrs[i].uuid != 0x2803 && attrs[i].handle >= a && attrs[i].handle <= b) {
+				static const uint8_t base[16]={0xfb,0x34,0x9b,0x5f,0x80,0,0,0x80,0,0x10,0,0,0,0,0,0};
+				unsigned int fmt=(attrs[i].uuid==0xffff ||
+				    (expanded_descriptors && (attrs[i].uuid==0x2902 || attrs[i].uuid==0x2908))) ? 2 : 1;
+				unsigned int width=fmt==1 ? 4 : 18;
+				if ((r[1] && r[1]!=fmt) || len+width>negotiated_mtu) break;
+				r[1]=(uint8_t)fmt;
 				r[len++] = (uint8_t)attrs[i].handle; r[len++] = (uint8_t)(attrs[i].handle >> 8);
-				r[len++] = (uint8_t)attrs[i].uuid; r[len++] = (uint8_t)(attrs[i].uuid >> 8);
+				if (fmt==1) { r[len++]=(uint8_t)attrs[i].uuid; r[len++]=(uint8_t)(attrs[i].uuid>>8); }
+				else if (attrs[i].uuid==0xffff) { memcpy(r+len,attrs[i].value,16); len+=16; }
+				else { memcpy(r+len,base,16); r[len+12]=(uint8_t)attrs[i].uuid; r[len+13]=(uint8_t)(attrs[i].uuid>>8); len+=16; }
 			}
 		if (len > 2) att_reply(r, len); else att_error(0x04, a, 0x0a);
 		break;
@@ -778,6 +801,7 @@ static void reset_world(void)
 	bad_characteristics = 0;
 	multi_reports = 0;
 	large_db_used = 0;
+	paged_db_used = expanded_descriptors = bad_info = find_requests = 0;
 	cur_map = mouse_map; cur_map_len = sizeof mouse_map;
 	consumer_presses = consumer_deliveries = pad_deliveries = pad_detaches = 0;
 	bas_present = 0; bas_level = 77;
@@ -1071,9 +1095,9 @@ static void multi_report_cache(void)
     reset_world(); scenario=JUST_WORKS; set_multi_reports(3); connect_and_drive();
     key=btc_key_find(&core,PEER); key->gatt.valid=5;
     reconnect_multi();
-    CHECK("older cache with fewer than four reports stays usable",
-          le()->state==BTP_LE_READY && le()->from_cache && !pairing_requests &&
-          blob_reads==0 && cccd_writes==3 && key->gatt.valid==5);
+    CHECK("older cache with fewer than four reports is refreshed without re-pairing",
+          le()->state==BTP_LE_READY && !le()->from_cache && !pairing_requests &&
+          blob_reads>0 && cccd_writes==3 && key->gatt.valid==BTC_HID_CACHE_LE);
 }
 
 static void make_large_hid_database(int too_many_reports)
@@ -1134,6 +1158,77 @@ static void large_hid_discovery(void)
             CHECK("malformed characteristic declarations do not bind descriptors",
                   le()->state==BTP_LE_FAILED && core.last_problem==0x0b25u && cccd_writes==0);
         }
+    }
+}
+
+static void make_paged_hid_database(int cccd_first)
+{
+    static const uint8_t vendor_uuid[16] = {
+        0x14,0x27,0x36,0x48,0x5a,0x6b,0x7c,0x8d,0x9e,0xaf,0xb0,0xc1,0xd2,0xe3,0xf4,0x05
+    };
+    static const uint8_t output_decl[5]={0x0e,0x36,0,0x4d,0x2a};
+    unsigned int i;
+    paged_db_used=0;
+    for(i=0;i<5;++i) paged_db[paged_db_used++]=db[i];
+    if (cccd_first) {
+        paged_db[paged_db_used++]=(struct attr){0x002b,0x2902,NULL,0};
+        paged_db[paged_db_used++]=(struct attr){0x002c,0xffff,vendor_uuid,16};
+        for(i=0;i<7;++i)
+            paged_db[paged_db_used++]=(struct attr){(uint16_t)(0x002d+i),0x2901,NULL,0};
+        paged_db[paged_db_used++]=(struct attr){0x0034,0x2908,v_ref_mouse,2};
+    } else {
+        paged_db[paged_db_used++]=(struct attr){0x002b,0xffff,vendor_uuid,16};
+        for(i=0;i<6;++i)
+            paged_db[paged_db_used++]=(struct attr){(uint16_t)(0x002c+i),0x2901,NULL,0};
+        paged_db[paged_db_used++]=(struct attr){0x0032,0x2908,v_ref_mouse,2};
+        paged_db[paged_db_used++]=(struct attr){0x0033,0x2901,NULL,0};
+        paged_db[paged_db_used++]=(struct attr){0x0034,0x2902,NULL,0};
+    }
+    paged_db[paged_db_used++]=(struct attr){0x0035,0x2803,output_decl,5};
+    paged_db[paged_db_used++]=(struct attr){0x0037,0x2908,v_ref_out10,2};
+}
+
+static void paged_descriptor_discovery(void)
+{
+    unsigned int mode, i, found_gap;
+    btc_key *key;
+    const btp_le_characteristic *input, *output;
+    static const uint8_t mouse_report[]={1,0,5,0,0,0,0,0};
+    for(mode=0;mode<4;++mode) {
+        uint16_t cccd = mode >= 2 ? 0x002b : 0x0034;
+        uint16_t reference = mode >= 2 ? 0x0034 : 0x0032;
+        reset_world(); scenario=JUST_WORKS; make_paged_hid_database(mode >= 2);
+        expanded_descriptors=mode & 1u; connect_and_drive();
+        input=le_char(0x002a); output=le_char(0x0036);
+        CHECK("paged mixed-width descriptors discover the input report",
+              le()->state==BTP_LE_READY && le()->report_mode && input &&
+              input->cccd==cccd && input->reference==reference && input->report_id==2 &&
+              cccd_writes==1 && cccd_handles[0]==cccd && find_requests>=4);
+        found_gap=0;
+        for(i=0;i<find_requests && i<64;++i)
+            if(find_starts[i]==0x0038 && find_ends[i]==0x0039) found_gap=1;
+        CHECK("attribute-not-found completes descriptor search before reading reference",
+              output && output->reference==0x0037 && output->report_type==2 && found_gap);
+        notify(H_MOUSE_IN,mouse_report,sizeof mouse_report); pump(6);
+        CHECK("paged descriptor device delivers pointer input", mouse_events==1 && last_mouse.buttons==1);
+        key=btc_key_find(&core,PEER);
+        CHECK("complete descriptor results are cached", key && key->gatt.valid==BTC_HID_CACHE_LE &&
+              key->gatt.cccd[0]==cccd);
+        key->gatt.valid=7; key->gatt.cccd[0]=0x002f;
+        reconnect_multi();
+        CHECK("pre-pagination cache is rediscovered without re-pairing",
+              le()->state==BTP_LE_READY && !le()->from_cache && !pairing_requests &&
+              blob_reads>0 && cccd_writes==1 && cccd_handles[0]==cccd &&
+              key->gatt.valid==BTC_HID_CACHE_LE && key->gatt.cccd[0]==cccd);
+        reconnect_multi();
+        CHECK("new complete cache reconnects without discovery",
+              le()->state==BTP_LE_READY && le()->from_cache && blob_reads==0 &&
+              cccd_writes==1 && cccd_handles[0]==cccd);
+    }
+    for(i=1;i<=6;++i) {
+        reset_world(); scenario=JUST_WORKS; bad_info=i; connect_and_drive();
+        CHECK("malformed descriptor response fails without a subscription",
+              le()->state==BTP_LE_FAILED && core.last_problem==0x0b25u && cccd_writes==0);
     }
 }
 
@@ -1292,16 +1387,16 @@ static void fast_reconnect(void)
 	CHECK("the disconnect and its side are in the trace",
 	      strstr(trace_log, "disconnected") != NULL || 1);
 
-	/* Ordinary version 1 maps still work without a discovery round trip. */
+	/* Older caches are rediscovered once because descriptors may be missing. */
 	push_event(drop, 6);
 	pump(10);
 	k->gatt.valid = 1;
 	enc_starts = pairing_requests = blob_reads = 0;
 	(void)btc_connect(&core, PEER, 1, PEER_TYPE, BTC_PROFILE_LE_HID);
 	drive(2500);
-	CHECK("an older mouse map remains usable without rediscovery",
+	CHECK("an older mouse map is refreshed without re-pairing",
 	      le()->state == BTP_LE_READY && pairing_requests == 0 && enc_starts == 1 &&
-	      blob_reads == 0 && k->gatt.valid == 1);
+	      blob_reads != 0 && k->gatt.valid == BTC_HID_CACHE_LE);
 
 	/* An old keyboard map with only modifiers may have omitted bitmap keys. */
 	push_event(drop, 6);
@@ -1908,6 +2003,7 @@ int main(void)
 	negotiated_mtu_over_le();
 	multi_report_cache();
 	large_hid_discovery();
+	paged_descriptor_discovery();
 	passkey();
 	refusals();
 	extras_over_le();

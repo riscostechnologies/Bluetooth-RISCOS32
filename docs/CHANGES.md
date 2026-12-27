@@ -1,5 +1,16 @@
 # BluetoothVoice changes
 
+## Development build 1.36 (27 Dec 2026)
+
+* Continue Low Energy HID descriptor discovery across multiple ATT replies,
+  including replies that switch between 16-bit and 128-bit UUIDs. Recognise
+  Bluetooth descriptors encoded as expanded 128-bit base UUIDs.
+* Refresh earlier LE descriptor caches once without discarding pairing keys,
+  since earlier discovery could omit input reports. Reject malformed pages
+  rather than subscribing to the wrong descriptor.
+* Host simulations cover both descriptor orders, mixed UUID widths, old bond
+  migration and invalid responses. Physical-device testing is outstanding.
+
 ## Development build 1.35 (27 Dec 2026)
 
 * Preserve all Low Energy input reports on reconnect. Devices with more than
