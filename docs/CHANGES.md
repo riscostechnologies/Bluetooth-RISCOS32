@@ -1,5 +1,14 @@
 # BluetoothVoice changes
 
+## Development build 1.43 (27 Dec 2026)
+
+* Retain replies to peer-initiated ATT requests when the link queue is full.
+  Pending confirmations and peer replies take priority over deferred discovery.
+* Complete peer MTU negotiation only once the reply is queued, including
+  overlapping exchanges. Reject malformed MTU requests and bound stalls.
+* Host simulations cover queue pressure, both MTU response orders, invalid
+  requests, timeout and disconnect. Physical-device testing is outstanding.
+
 ## Development build 1.42 (27 Dec 2026)
 
 * Support indication-only Low Energy input and Battery Level characteristics,

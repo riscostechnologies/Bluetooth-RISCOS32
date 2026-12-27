@@ -94,6 +94,10 @@ typedef struct btp_le
     uint8_t att_pending_count, att_pending_len[2], att_pending[2][9];
     uint8_t att_confirm_pending;
     uint32_t att_pending_since, att_confirm_since;
+    /* One response to the peer's outstanding ATT server request. */
+    uint8_t att_server_pending, att_server_len, att_server_reply[5], att_server_is_mtu;
+    uint16_t att_server_peer_mtu;
+    uint32_t att_server_since;
     uint32_t drop_at;                  /* disconnect a failed link then */
     uint16_t map_value, map_offset;
     btv_hid_map map;

@@ -1112,6 +1112,90 @@ static void att_queue_recovery(void)
           !le()->active && !le()->att_pending_count && !le()->waiting_opcode);
 }
 
+static void att_peer_requests_under_pressure(void)
+{
+    static const uint8_t peer_mtu[] = {0x02, 100, 0};
+    static const uint8_t peer_reply[] = {0x03, 200, 0};
+    static const uint8_t peer_read[] = {0x0a, 0x34, 0x12};
+    static const uint8_t indication[] = {0x1d, 0x50, 0, 1};
+    btc_link *link;
+    unsigned int start;
+
+    reset_world(); link = &core.links[0]; link->state = BTC_LINK_OPEN; link->le = 1;
+    le()->active = 1; le()->state = BTP_LE_MTU; le()->att_mtu = 23;
+    link->tx_used = BTC_TX_BYTES;
+    btp_le_data(&core, 0, 4, peer_mtu, sizeof peer_mtu);
+    btp_le_pump(&core);
+    CHECK("a peer MTU request waits without falsely completing negotiation",
+          le()->att_server_pending && !le()->mtu_done && !le()->mtu_peer_done &&
+          !le()->mtu_pending && le()->state == BTP_LE_MTU);
+    link->tx_used = 0; btp_le_pump(&core);
+    CHECK("peer MTU response is sent before service discovery resumes",
+          !le()->att_server_pending && le()->mtu_done && le()->att_mtu == 100 &&
+          le()->state == BTP_LE_SERVICE && le()->waiting_opcode == 0x06 && link->tx_used == 24 &&
+          link->tx[6] == 0x03 && link->tx[7] == 0x05 && link->tx[8] == 0x02 && link->tx[15] == 0x06);
+
+    reset_world(); link = &core.links[0]; link->state = BTC_LINK_OPEN; link->le = 1;
+    le()->active = 1; le()->state = BTP_LE_MTU; le()->att_mtu = 23;
+    le()->mtu_pending = 1; le()->waiting_opcode = 0x02; link->tx_used = BTC_TX_BYTES;
+    btp_le_data(&core, 0, 4, peer_mtu, sizeof peer_mtu);
+    link->tx_used = 0; btp_le_pump(&core);
+    CHECK("a simultaneous peer MTU response keeps the local exchange pending",
+          !le()->att_server_pending && le()->mtu_peer_done && !le()->mtu_done &&
+          le()->mtu_pending && le()->waiting_opcode == 0x02 && le()->att_mtu == 100 && link->tx[6] == 0x03);
+    link->tx_used = 0; btp_le_data(&core, 0, 4, peer_reply, sizeof peer_reply);
+    CHECK("simultaneous exchanges keep the smaller agreed MTU",
+          le()->mtu_done && le()->att_mtu == 100 && le()->state == BTP_LE_SERVICE && le()->waiting_opcode == 0x06);
+
+    reset_world(); link = &core.links[0]; link->state = BTC_LINK_OPEN; link->le = 1;
+    le()->active = 1; le()->state = BTP_LE_MTU; le()->att_mtu = 23;
+    le()->mtu_pending = 1; le()->waiting_opcode = 0x02; link->tx_used = BTC_TX_BYTES;
+    btp_le_data(&core, 0, 4, peer_mtu, sizeof peer_mtu);
+    btp_le_data(&core, 0, 4, peer_reply, sizeof peer_reply);
+    CHECK("a local MTU response cannot make discovery bypass a queued peer response",
+          le()->att_server_pending && le()->att_pending_count == 1 && le()->state == BTP_LE_SERVICE &&
+          !le()->waiting_opcode);
+    link->tx_used = 0; btp_le_pump(&core);
+    CHECK("the peer response fixes the MTU before the deferred discovery request",
+          !le()->att_server_pending && !le()->att_pending_count && le()->att_mtu == 100 &&
+          le()->waiting_mtu == 100 && le()->waiting_opcode == 0x06 && link->tx_used == 24 &&
+          link->tx[6] == 0x03 && link->tx[15] == 0x06);
+
+    reset_world(); link = &core.links[0]; link->state = BTC_LINK_OPEN; link->le = 1;
+    le()->active = 1; le()->state = BTP_LE_READY; le()->fast_link = 1;
+    le()->bat_state = BTP_BAT_WAIT; le()->bat_at = core.now; link->tx_used = BTC_TX_BYTES;
+    btp_le_pump(&core); /* one battery request is waiting */
+    btp_le_data(&core, 0, 4, indication, sizeof indication);
+    btp_le_data(&core, 0, 4, peer_read, sizeof peer_read);
+    btp_le_data(&core, 0, 4, (const uint8_t[]){0x04,1,0,2,0}, 5);
+    CHECK("peer response and indication confirmation survive a full queue",
+          le()->att_pending_count == 1 && le()->att_server_pending && le()->att_confirm_pending &&
+          le()->att_server_reply[1] == 0x0a);
+    start = BTC_TX_BYTES - 7; link->tx_used = (uint16_t)start; btp_le_pump(&core);
+    CHECK("confirmation goes first when only one short PDU fits",
+          !le()->att_confirm_pending && le()->att_server_pending && le()->att_pending_count == 1 &&
+          link->tx_used == BTC_TX_BYTES && link->tx[start+6] == 0x1e);
+    link->tx_used = 0; btp_le_pump(&core);
+    CHECK("peer error response precedes the waiting client request",
+          !le()->att_server_pending && !le()->att_pending_count && le()->waiting_opcode == 0x06 &&
+          link->tx_used == 26 && link->tx[6] == 0x01 && link->tx[7] == 0x0a &&
+          link->tx[8] == 0x34 && link->tx[9] == 0x12 && link->tx[10] == 0x06 && link->tx[17] == 0x06);
+
+    reset_world(); link = &core.links[0]; link->state = BTC_LINK_OPEN; link->le = 1;
+    le()->active = 1; le()->state = BTP_LE_READY; le()->fast_link = 1; le()->bat_state = BTP_BAT_DONE;
+    btp_le_data(&core, 0, 4, (const uint8_t[]){0x02,0x64}, 2);
+    CHECK("a malformed peer MTU request receives Invalid PDU without changing MTU",
+          link->tx_used == 11 && link->tx[6] == 0x01 && link->tx[7] == 0x02 &&
+          link->tx[8] == 0 && link->tx[9] == 0 && link->tx[10] == 0x04 && !le()->mtu_peer_done);
+
+    link->tx_used = BTC_TX_BYTES; btp_le_data(&core, 0, 4, peer_read, sizeof peer_read);
+    core.now += 30000u; btp_le_pump(&core);
+    CHECK("an indefinitely blocked peer response fails with bounded cleanup",
+          le()->state == BTP_LE_FAILED && !le()->att_server_pending && le()->drop);
+    btp_le_link_closed(&core, 0);
+    CHECK("disconnect forgets pending peer responses", !le()->active && !le()->att_server_pending);
+}
+
 static void negotiated_mtu_over_le(void)
 {
     uint8_t report[504] = {0};
@@ -2367,6 +2451,7 @@ int main(void)
 	short_keyboard_over_le();
 	keyboard_led_queue();
 	att_queue_recovery();
+	att_peer_requests_under_pressure();
 	negotiated_mtu_over_le();
 	multi_report_cache();
 	large_hid_discovery();

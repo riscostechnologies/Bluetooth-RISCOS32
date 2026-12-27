@@ -159,6 +159,7 @@ static void fail(btc_core *core, btp_le *l, uint32_t error)
     sc_release(core, l);
     l->att_pending_count = 0;
     l->att_confirm_pending = 0;
+    l->att_server_pending = 0;
     l->waiting_opcode = 0;
     l->error = error;
     detach_all(core, l);
@@ -247,7 +248,7 @@ static int att_send(btc_core *core, btp_le *l, const uint8_t *data,
     if (data == NULL || bytes == 0 || bytes > sizeof(l->att_pending[0]) ||
         slot >= 2)
     { fail(core, l, 0x26); return 0; }
-    if (slot == 0 && !l->att_confirm_pending)
+    if (slot == 0 && !l->att_confirm_pending && !l->att_server_pending)
         result = att_submit(core, l, data, bytes);
     if (result == 1) return 1;
     if (result < 0) { fail(core, l, 0x26); return 0; }
@@ -1636,7 +1637,7 @@ static void use_cache(btc_core *core, btp_le *l, btc_key *key)
 static void try_mtu(btc_core *core, btp_le *l)
 {
     uint8_t p[3];
-    if (l->mtu_pending) return;
+    if (l->mtu_pending || l->att_confirm_pending || l->att_server_pending) return;
     p[0] = ATT_MTU_REQUEST;
     write16(p + 1, ATT_LOCAL_MTU);
     if (btc_le_send(core, l->link, CID_ATT, p, sizeof p) == 1)
@@ -1911,39 +1912,78 @@ static void notification(btc_core *core, btp_le *l, const uint8_t *p,
     }
 }
 
+/* Apply a peer MTU only after our response is in the transport queue. */
+static void att_server_mtu_accepted(btc_core *core, btp_le *l, uint16_t peer)
+{
+    uint16_t mtu = peer < ATT_DEFAULT_MTU ? ATT_DEFAULT_MTU :
+                   peer < ATT_LOCAL_MTU ? peer : ATT_LOCAL_MTU;
+    if (l->mtu_done && l->att_mtu < mtu) mtu = l->att_mtu;
+    l->att_mtu = mtu;
+    l->mtu_peer_done = 1;
+    if (!l->mtu_pending)
+    {
+        if (l->state == BTP_LE_MTU) finish_mtu(core, l, mtu);
+        else l->mtu_done = 1;
+    }
+}
+
+static void att_server_send(btc_core *core, btp_le *l, const uint8_t *reply,
+                            unsigned int bytes, int is_mtu, uint16_t peer)
+{
+    int result = 0;
+    /* ATT permits only one outstanding request from the peer per bearer. */
+    if (l->att_server_pending) return;
+    if (!l->att_confirm_pending)
+        result = btc_le_send(core, l->link, CID_ATT, reply, bytes);
+    if (result == 1)
+    {
+        if (is_mtu) att_server_mtu_accepted(core, l, peer);
+        return;
+    }
+    if (result < 0) { fail(core, l, 0x26); return; }
+    memcpy(l->att_server_reply, reply, bytes);
+    l->att_server_len = (uint8_t)bytes;
+    l->att_server_peer_mtu = peer;
+    l->att_server_is_mtu = (uint8_t)(is_mtu != 0);
+    l->att_server_since = core->now;
+    l->att_server_pending = 1;
+}
+
+static void att_server_flush(btc_core *core, btp_le *l)
+{
+    int result = btc_le_send(core, l->link, CID_ATT, l->att_server_reply,
+                             l->att_server_len);
+    if (result == 1)
+    {
+        uint16_t peer = l->att_server_peer_mtu;
+        int is_mtu = l->att_server_is_mtu;
+        l->att_server_pending = 0;
+        if (is_mtu) att_server_mtu_accepted(core, l, peer);
+    }
+    else if (result < 0) fail(core, l, 0x26);
+}
+
 /* Requests the device sends to us: we offer no attributes. */
 static void att_server(btc_core *core, btp_le *l, const uint8_t *p,
                        size_t bytes)
 {
     uint8_t reply[5];
-    if (p[0] == ATT_MTU_REQUEST && bytes >= 3)
+    if (p[0] == ATT_MTU_REQUEST && bytes == 3)
     {
-        uint16_t peer = read16(p + 1);
         reply[0] = ATT_MTU_RESPONSE;
         write16(reply + 1, ATT_LOCAL_MTU);
-        if (btc_le_send(core, l->link, CID_ATT, reply, 3) == 1)
-        {
-            uint16_t mtu = peer < ATT_DEFAULT_MTU ? ATT_DEFAULT_MTU :
-                           peer < ATT_LOCAL_MTU ? peer : ATT_LOCAL_MTU;
-            if (l->mtu_done && l->att_mtu < mtu) mtu = l->att_mtu;
-            l->att_mtu = mtu;
-            l->mtu_peer_done = 1;
-            if (!l->mtu_pending)
-            {
-                if (l->state == BTP_LE_MTU) finish_mtu(core, l, mtu);
-                else l->mtu_done = 1;
-            }
-        }
+        att_server_send(core, l, reply, 3, 1, read16(p + 1));
         return;
     }
     reply[0] = ATT_ERROR;
     reply[1] = p[0];
-    write16(reply + 2, bytes >= 3 ? read16(p + 1) : 0);
-    reply[4] = (p[0] == ATT_FIND_INFO_REQUEST ||
+    write16(reply + 2, p[0] != ATT_MTU_REQUEST && bytes >= 3 ? read16(p + 1) : 0);
+    reply[4] = p[0] == ATT_MTU_REQUEST ? 0x04 :
+               (p[0] == ATT_FIND_INFO_REQUEST ||
                 p[0] == ATT_FIND_BY_VALUE_REQUEST ||
                 p[0] == ATT_READ_BY_TYPE_REQUEST || p[0] == 0x10) ?
                0x0a : 0x06;          /* not found / not supported */
-    (void)btc_le_send(core, l->link, CID_ATT, reply, 5);
+    att_server_send(core, l, reply, 5, 0, 0);
 }
 
 /* Indications for input or battery values are not Service Changed events. */
@@ -2246,6 +2286,13 @@ void btp_le_pump(btc_core *core)
                 else if (result < 0) fail(core, l, 0x26);
             }
         }
+        if (l->att_server_pending)
+        {
+            if ((uint32_t)(core->now - l->att_server_since) >= STEP_TIMEOUT_MS)
+                fail(core, l, 0x26);
+            else if (!l->att_confirm_pending && l->state != BTP_LE_FAILED)
+                att_server_flush(core, l);
+        }
         if (l->att_pending_count &&
             (uint32_t)(core->now - l->att_pending_since) >= STEP_TIMEOUT_MS)
         {
@@ -2260,7 +2307,8 @@ void btp_le_pump(btc_core *core)
             else
                 fail(core, l, 0x26);
         }
-        if (l->att_pending_count && !l->att_confirm_pending && l->state != BTP_LE_FAILED)
+        if (l->att_pending_count && !l->att_confirm_pending && !l->att_server_pending &&
+            l->state != BTP_LE_FAILED)
             att_flush(core, l);
         if (l->state == BTP_LE_MTU && !l->mtu_pending)
             try_mtu(core, l);
@@ -2281,10 +2329,10 @@ void btp_le_pump(btc_core *core)
         }
         if (l->bat_state == BTP_BAT_WAIT && l->state == BTP_LE_READY &&
             (int32_t)(core->now - l->bat_at) >= 0 && l->waiting_opcode == 0 &&
-            l->att_pending_count == 0 && !l->att_confirm_pending)
+            l->att_pending_count == 0 && !l->att_confirm_pending && !l->att_server_pending)
             bat_start(core, l);
         if (l->keyboard && l->keyboard_out != 0 && l->state == BTP_LE_READY &&
-            l->att_pending_count == 0 && !l->att_confirm_pending)
+            l->att_pending_count == 0 && !l->att_confirm_pending && !l->att_server_pending)
         {
             uint32_t flags = btp_hid_riscos.led_flags;
             uint8_t leds = btv_hid_keyboard_leds(flags);
