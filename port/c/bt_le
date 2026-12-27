@@ -157,6 +157,8 @@ static void sc_release(btc_core *core, const btp_le *l)
 static void fail(btc_core *core, btp_le *l, uint32_t error)
 {
     sc_release(core, l);
+    l->att_pending_count = 0;
+    l->waiting_opcode = 0;
     l->error = error;
     detach_all(core, l);
     step(l, BTP_LE_FAILED, core->now);
@@ -214,16 +216,60 @@ static int smp_send(btc_core *core, btp_le *l, const uint8_t *data,
     return btc_le_send(core, l->link, CID_SMP, data, bytes);
 }
 
-static void att_send(btc_core *core, btp_le *l, const uint8_t *data,
-                     size_t bytes)
+static int att_is_request(uint8_t opcode)
 {
-    if (data[0] != ATT_WRITE_COMMAND && data[0] != ATT_CONFIRM &&
-        (data[0] & 1u) == 0)
+    return opcode != ATT_WRITE_COMMAND && opcode != ATT_CONFIRM &&
+           (opcode & 1u) == 0;
+}
+
+/* Record an outstanding ATT transaction only after the entire PDU has been
+ * accepted by the link queue. A return of zero means temporary congestion. */
+static int att_submit(btc_core *core, btp_le *l, const uint8_t *data,
+                      size_t bytes)
+{
+    int result;
+    if (att_is_request(data[0]) && l->waiting_opcode != 0) return 0;
+    result = btc_le_send(core, l->link, CID_ATT, data, bytes);
+    if (result == 1 && att_is_request(data[0]))
     {
         l->waiting_opcode = data[0];
         l->waiting_mtu = l->att_mtu;
     }
-    (void)btc_le_send(core, l->link, CID_ATT, data, bytes);
+    return result;
+}
+
+static int att_send(btc_core *core, btp_le *l, const uint8_t *data,
+                    size_t bytes)
+{
+    int result = 0;
+    unsigned int slot = l->att_pending_count;
+    if (data == NULL || bytes == 0 || bytes > sizeof(l->att_pending[0]) ||
+        slot >= 2)
+    { fail(core, l, 0x26); return 0; }
+    if (slot == 0) result = att_submit(core, l, data, bytes);
+    if (result == 1) return 1;
+    if (result < 0) { fail(core, l, 0x26); return 0; }
+    if (slot == 0) l->att_pending_since = core->now;
+    memcpy(l->att_pending[slot], data, bytes);
+    l->att_pending_len[slot] = (uint8_t)bytes;
+    ++l->att_pending_count;
+    return 1;
+}
+
+static void att_flush(btc_core *core, btp_le *l)
+{
+    while (l->att_pending_count != 0)
+    {
+        int result = att_submit(core, l, l->att_pending[0], l->att_pending_len[0]);
+        if (result == 0) return;
+        if (result < 0) { fail(core, l, 0x26); return; }
+        --l->att_pending_count;
+        if (l->att_pending_count)
+        {
+            memcpy(l->att_pending[0], l->att_pending[1], l->att_pending_len[1]);
+            l->att_pending_len[0] = l->att_pending_len[1];
+        }
+    }
 }
 
 /* ---- connection parameters ---------------------------------------- */
@@ -1173,7 +1219,7 @@ static void finish_discovery(btc_core *core, btp_le *l)
         p[0] = ATT_WRITE_COMMAND;
         write16(p + 1, l->protocol_mode);
         p[3] = mode ? 0x01 : 0x00;   /* report protocol, or boot protocol */
-        att_send(core, l, p, 4);
+        if (!att_send(core, l, p, 4)) return;
     }
     if (mode && out != 0) l->keyboard_out = out;
     l->subscribe_index = 0;
@@ -1554,7 +1600,7 @@ static void use_cache(btc_core *core, btp_le *l, btc_key *key)
         p[0] = ATT_WRITE_COMMAND;
         write16(p + 1, l->protocol_mode);
         p[3] = 0x01;
-        att_send(core, l, p, 4);
+        if (!att_send(core, l, p, 4)) return;
     }
     l->subscribe_index = 0;
     btc_note("using the kept GATT handles", l->char_count);
@@ -1883,6 +1929,21 @@ static void att_data(btc_core *core, btp_le *l, const uint8_t *p,
     size_t offset;
     if (bytes == 0) return;
     if (bat_data(core, l, p, bytes)) return;
+    /* Ignore stale, unsolicited or premature responses. In particular, a
+     * request waiting for link-queue space has not reached the peer. */
+    if (p[0] == ATT_ERROR)
+    {
+        if (bytes < 5 || l->waiting_opcode == 0 || p[1] != l->waiting_opcode)
+            return;
+    }
+    else if (p[0] == ATT_MTU_RESPONSE || p[0] == ATT_FIND_BY_VALUE_RESPONSE ||
+             p[0] == ATT_READ_BY_TYPE_RESPONSE || p[0] == ATT_FIND_INFO_RESPONSE ||
+             p[0] == ATT_READ_RESPONSE || p[0] == ATT_READ_BLOB_RESPONSE ||
+             p[0] == ATT_WRITE_RESPONSE)
+    {
+        if (l->waiting_opcode == 0 || p[0] != (uint8_t)(l->waiting_opcode + 1u))
+            return;
+    }
     switch (p[0])
     {
     case ATT_MTU_RESPONSE:
@@ -2126,6 +2187,22 @@ void btp_le_pump(btc_core *core)
             core->links[index].le)
             connecting = 1;
         if (!l->active) continue;
+        if (l->att_pending_count &&
+            (uint32_t)(core->now - l->att_pending_since) >= STEP_TIMEOUT_MS)
+        {
+            l->att_pending_count = 0;
+            if (l->state == BTP_LE_READY && l->bat_state >= BTP_BAT_SERVICE &&
+                l->bat_state < BTP_BAT_DONE)
+            {
+                l->waiting_opcode = 0;
+                bat_abandon(l);
+                btc_note("battery request could not be queued", l->link);
+            }
+            else
+                fail(core, l, 0x26);
+        }
+        if (l->att_pending_count && l->state != BTP_LE_FAILED)
+            att_flush(core, l);
         if (l->state == BTP_LE_MTU && !l->mtu_pending)
             try_mtu(core, l);
         if (l->drop && (int32_t)(core->now - l->drop_at) >= 0)
@@ -2144,9 +2221,11 @@ void btp_le_pump(btc_core *core)
             begin_gatt(core, l);
         }
         if (l->bat_state == BTP_BAT_WAIT && l->state == BTP_LE_READY &&
-            (int32_t)(core->now - l->bat_at) >= 0 && l->waiting_opcode == 0)
+            (int32_t)(core->now - l->bat_at) >= 0 && l->waiting_opcode == 0 &&
+            l->att_pending_count == 0)
             bat_start(core, l);
-        if (l->keyboard && l->keyboard_out != 0 && l->state == BTP_LE_READY)
+        if (l->keyboard && l->keyboard_out != 0 && l->state == BTP_LE_READY &&
+            l->att_pending_count == 0)
         {
             uint32_t flags = btp_hid_riscos.led_flags;
             uint8_t leds = btv_hid_keyboard_leds(flags);

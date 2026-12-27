@@ -986,6 +986,113 @@ static void keyboard_led_queue(void)
     btp_hid_riscos.led_flags = 0;
 }
 
+static void att_queue_recovery(void)
+{
+    static const uint8_t service[] = { 0x07, 0x10, 0, 0x40, 0 };
+    static const uint8_t stale_error[] = { 0x01, 0x06, 1, 0, 0x0a };
+    static const uint8_t write_response[] = { 0x13 };
+    uint8_t map_response[sizeof keyboard_map + 1];
+    btc_link *link;
+    unsigned int start;
+
+    reset_world(); link = &core.links[0];
+    link->state = BTC_LINK_OPEN; link->le = 1;
+    le()->active = 1; le()->state = BTP_LE_ENCRYPTING; le()->mtu_done = 1;
+    link->tx_used = BTC_TX_BYTES;
+    btp_le_secured(&core, 0);
+    CHECK("HID service discovery waits when the link queue is full",
+          le()->state == BTP_LE_SERVICE && le()->att_pending_count == 1 && le()->waiting_opcode == 0);
+    btp_le_data(&core, 0, 4, service, sizeof service);
+    btp_le_data(&core, 0, 4, stale_error, sizeof stale_error);
+    CHECK("responses before the queued service request cannot advance or fail discovery",
+          le()->state == BTP_LE_SERVICE && le()->att_pending_count == 1);
+    link->tx_used = 0; btp_le_pump(&core);
+    CHECK("the service request is submitted intact after congestion clears",
+          le()->att_pending_count == 0 && le()->waiting_opcode == 0x06 &&
+          link->tx_used == 15 && link->tx[6] == 0x06 && link->tx[13] == 0x12 && link->tx[14] == 0x18);
+    btp_le_data(&core, 0, 4, (const uint8_t[]){ 0x01, 0x08, 1, 0, 0x0a }, 5);
+    CHECK("an unrelated ATT error does not cancel the outstanding service request",
+          le()->state == BTP_LE_SERVICE && le()->waiting_opcode == 0x06);
+    link->tx_used = BTC_TX_BYTES;
+    btp_le_data(&core, 0, 4, service, sizeof service);
+    CHECK("characteristic discovery also waits for queue space",
+          le()->state == BTP_LE_CHARACTERISTICS && le()->att_pending_count == 1 && le()->waiting_opcode == 0);
+    link->tx_used = 0; btp_le_pump(&core);
+    CHECK("the characteristic request resumes with the discovered range",
+          le()->att_pending_count == 0 && le()->waiting_opcode == 0x08 && link->tx_used == 13 &&
+          link->tx[6] == 0x08 && link->tx[7] == 0x10 && link->tx[9] == 0x40);
+
+    /* An output command and subscription request must stay in that order. */
+    reset_world(); link = &core.links[0];
+    link->state = BTC_LINK_OPEN; link->le = 1;
+    le()->active = 1; le()->state = BTP_LE_MAP; le()->att_mtu = le()->waiting_mtu = 517;
+    le()->waiting_opcode = 0x0a; le()->protocol_mode = 0x33; le()->char_count = 1;
+    le()->chars[0].uuid = 0x2a4d; le()->chars[0].report_type = 1;
+    le()->chars[0].report_id = 1; le()->chars[0].value = 0x32; le()->chars[0].cccd = 0x35;
+    btv_hid_map_init(&le()->map); btv_hid_extras_init(&le()->extras, &le()->xparser);
+    map_response[0] = 0x0b; memcpy(map_response + 1, keyboard_map, sizeof keyboard_map);
+    link->tx_used = BTC_TX_BYTES;
+    btp_le_data(&core, 0, 4, map_response, sizeof map_response);
+    CHECK("mode selection and subscription are retained in order under congestion",
+          le()->state == BTP_LE_SUBSCRIBING && le()->att_pending_count == 2 && le()->waiting_opcode == 0);
+    btp_le_data(&core, 0, 4, write_response, sizeof write_response);
+    CHECK("a premature subscription response is ignored", le()->state == BTP_LE_SUBSCRIBING && le()->att_pending_count == 2);
+    start = BTC_TX_BYTES - 10; link->tx_used = (uint16_t)start; btp_le_pump(&core);
+    CHECK("mode command is sent before the blocked subscription",
+          le()->att_pending_count == 1 && le()->waiting_opcode == 0 && link->tx_used == BTC_TX_BYTES &&
+          link->tx[start+6] == 0x52 && link->tx[start+7] == 0x33 && link->tx[start+9] == 1);
+    link->tx_used = 0; btp_le_pump(&core);
+    CHECK("subscription follows the mode command exactly once",
+          le()->att_pending_count == 0 && le()->waiting_opcode == 0x12 && link->tx_used == 11 &&
+          link->tx[6] == 0x12 && link->tx[7] == 0x35 && link->tx[9] == 1);
+    link->tx_used = 0; btp_le_data(&core, 0, 4, write_response, sizeof write_response);
+    CHECK("the accepted subscription response finishes setup", le()->state == BTP_LE_READY);
+
+    /* Battery discovery is optional and must not drop an established HID link. */
+    reset_world(); link = &core.links[0];
+    link->state = BTC_LINK_OPEN; link->le = 1;
+    le()->active = 1; le()->state = BTP_LE_READY; le()->fast_link = 1;
+    le()->bat_state = BTP_BAT_WAIT; le()->bat_at = core.now;
+    link->tx_used = BTC_TX_BYTES; btp_le_pump(&core);
+    CHECK("battery discovery also retains an unsent request",
+          le()->bat_state == BTP_BAT_SERVICE && le()->att_pending_count == 1 && le()->waiting_opcode == 0);
+    btp_le_data(&core, 0, 4, service, sizeof service);
+    CHECK("a premature battery response is ignored", le()->bat_state == BTP_BAT_SERVICE);
+    link->tx_used = 0; btp_le_pump(&core);
+    CHECK("battery discovery retries and records the submitted request",
+          le()->att_pending_count == 0 && le()->waiting_opcode == 0x06 && link->tx[6] == 0x06 &&
+          link->tx[13] == 0x0f && link->tx[14] == 0x18);
+    link->tx_used = 0; btp_le_data(&core, 0, 4, service, sizeof service);
+    CHECK("the retried battery response advances to characteristic discovery",
+          le()->bat_state == BTP_BAT_CHARACTERISTIC && le()->waiting_opcode == 0x08);
+
+    reset_world(); link = &core.links[0];
+    link->state = BTC_LINK_OPEN; link->le = 1;
+    le()->active = 1; le()->state = BTP_LE_READY; le()->fast_link = 1;
+    le()->bat_state = BTP_BAT_WAIT; le()->bat_at = core.now;
+    link->tx_used = BTC_TX_BYTES; btp_le_pump(&core);
+    core.now += 30000u; btp_le_pump(&core);
+    CHECK("battery queue timeout abandons battery discovery without disconnecting input",
+          le()->state == BTP_LE_READY && le()->bat_state == BTP_BAT_DONE && !le()->att_pending_count && !le()->drop);
+
+    reset_world(); link = &core.links[0]; link->state = BTC_LINK_OPEN; link->le = 1;
+    le()->active = 1; le()->state = BTP_LE_ENCRYPTING; le()->mtu_done = 1;
+    link->tx_used = BTC_TX_BYTES; btp_le_secured(&core, 0); core.now += 30000u;
+    btp_le_pump(&core);
+    CHECK("a setup request that never queues fails with bounded cleanup",
+          le()->state == BTP_LE_FAILED && !le()->att_pending_count && le()->drop);
+
+    reset_world(); link = &core.links[0]; link->state = BTC_LINK_OPEN; link->le = 1;
+    le()->active = 1; le()->state = BTP_LE_ENCRYPTING; le()->mtu_done = 1;
+    link->tx_used = BTC_TX_BYTES; btp_le_secured(&core, 0);
+    link->state = BTC_LINK_CLOSING; link->tx_used = 0; btp_le_pump(&core);
+    CHECK("a closed link fails instead of retaining or resending queued ATT data",
+          le()->state == BTP_LE_FAILED && !le()->att_pending_count && le()->drop);
+    btp_le_link_closed(&core, 0);
+    CHECK("disconnect clears queued requests and their response state",
+          !le()->active && !le()->att_pending_count && !le()->waiting_opcode);
+}
+
 static void negotiated_mtu_over_le(void)
 {
     uint8_t report[504] = {0};
@@ -2143,6 +2250,7 @@ int main(void)
 	split_pointer_over_le();
 	short_keyboard_over_le();
 	keyboard_led_queue();
+	att_queue_recovery();
 	negotiated_mtu_over_le();
 	multi_report_cache();
 	large_hid_discovery();

@@ -1,5 +1,15 @@
 # BluetoothVoice changes
 
+## Development build 1.41 (27 Dec 2026)
+
+* Retry Low Energy HID and battery setup requests when the link transmit
+  queue is full. Keep protocol-mode and subscription messages in order.
+* Ignore unmatched or premature responses, clear queued work on disconnect,
+  and bound queue stalls without dropping an established input device for
+  an optional battery search.
+* Host simulations cover queue pressure, retries, response ordering, timeout
+  and disconnect. Physical-device testing remains outstanding.
+
 ## Development build 1.40 (27 Dec 2026)
 
 * Retry Low Energy keyboard LED changes when the ACL transmit queue is full;
