@@ -108,7 +108,7 @@ typedef struct btp_le
     uint8_t bat_state;
     uint8_t battery;                  /* percent, or 0xff not known */
     uint8_t bat_notify;               /* the characteristic notifies */
-    uint16_t bat_end, bat_value, bat_cccd;
+    uint16_t bat_service_end, bat_end, bat_cursor, bat_previous_value, bat_value, bat_cccd;
     uint32_t bat_at;
 } btp_le;
 

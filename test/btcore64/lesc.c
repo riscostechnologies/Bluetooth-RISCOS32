@@ -542,6 +542,10 @@ static unsigned int large_db_used;
 static struct attr paged_db[24];
 static unsigned int paged_db_used, expanded_descriptors, bad_info, find_requests;
 static uint16_t find_starts[64], find_ends[64];
+static struct attr battery_db[32];
+static uint8_t battery_filler[5][5], battery_decl[19];
+static unsigned int battery_db_used, battery_service_end=0x43, battery_value_handle=0x42;
+static unsigned int battery_find_requests, battery_bad_info, battery_bad_chars, battery_stray;
 #define HID_FIRST 0x0020
 #define HID_LAST 0x0037
 #define H_MAP 0x0024
@@ -615,13 +619,25 @@ static void att_from_host(const uint8_t *p, unsigned int n)
 			r[3] = paged_db_used ? 0x39 : large_db_used ? 0x73 : multi_reports >= 5 ? 0x3f : multi_reports == 4 ? 0x3b : HID_LAST; r[4] = 0;
 			att_reply(r, 5);
 		} else if (bas_present && p[5] == 0x00 && p[6] == 0x28 && p[7] == 0x0f && p[8] == 0x18) {
-			r[0] = 0x07; r[1] = 0x40; r[2] = 0; r[3] = 0x43; r[4] = 0;
+			r[0] = 0x07; r[1] = 0x40; r[2] = 0; r[3] = (uint8_t)battery_service_end; r[4] = (uint8_t)(battery_service_end >> 8);
 			att_reply(r, 5);
 		} else
 			att_error(0x06, p[1] | p[2] << 8, 0x0a);
 		break;
 	case 0x08:                                /* Read By Type (declarations) */
 		a = (uint16_t)(p[1] | p[2] << 8); b = (uint16_t)(p[3] | p[4] << 8);
+		if (battery_db_used && a >= 0x40) { attrs=battery_db; attr_count=battery_db_used; }
+		if (battery_db_used && a >= 0x40 && battery_stray) {
+			battery_stray=0; att_error(0x04,a,0x0a);
+		}
+		if (battery_db_used && a >= 0x40 && battery_bad_chars) {
+			unsigned int fault=battery_bad_chars; battery_bad_chars=0;
+			r[0]=0x09; r[1]=fault==1 ? 6 : 7; memset(r+2,0,14);
+			if (fault==1) { att_reply(r,8); break; }
+			r[2]=0x41; r[4]=2; r[5]=fault==2 ? 0x45 : 0x46; r[7]=1; r[8]=0xff;
+			if (fault==2) { r[9]=0x43; r[11]=2; r[12]=0x44; r[14]=1; r[15]=0xff; }
+			att_reply(r,fault==2 ? 16 : 9); break;
+		}
 		if (bad_characteristics && a == HID_FIRST) {
 			static const uint8_t declaration[] = { 0x21,0,0x02,0x22,0,0x4a,0x2a };
 			r[0]=0x09; r[1]=bad_characteristics==1 ? 6 : 7;
@@ -644,6 +660,16 @@ static void att_from_host(const uint8_t *p, unsigned int n)
 		break;
 	case 0x04:                                /* Find Information */
 		a = (uint16_t)(p[1] | p[2] << 8); b = (uint16_t)(p[3] | p[4] << 8);
+		if (battery_db_used && a >= 0x40) { attrs=battery_db; attr_count=battery_db_used; ++battery_find_requests; }
+		if (battery_db_used && a >= 0x40 && battery_bad_info) {
+			unsigned int fault=battery_bad_info; battery_bad_info=0;
+			r[0]=0x05; r[1]=fault==1 ? 3 : 1;
+			r[2]=(uint8_t)a; r[3]=(uint8_t)(a>>8); r[4]=0x02; r[5]=0x29; len=6;
+			if (fault==2) { memcpy(r+6,r+2,4); len=10; }
+			if (fault==3) { r[2]=(uint8_t)(b+1); r[3]=(uint8_t)((b+1)>>8); }
+			if (fault==4) len=5;
+			att_reply(r,len); break;
+		}
 		if (find_requests < 64) { find_starts[find_requests]=a; find_ends[find_requests]=b; }
 		find_requests++;
 		if (bad_info && find_requests==1) {
@@ -686,7 +712,7 @@ static void att_from_host(const uint8_t *p, unsigned int n)
 			att_reply(r, len + 1);
 			break;
 		}
-		if (h == H_BATTERY && bas_present) {
+		if (h == battery_value_handle && bas_present) {
 			r[0] = 0x0b; r[1] = (uint8_t)bas_level;
 			att_reply(r, 2);
 			break;
@@ -805,6 +831,8 @@ static void reset_world(void)
 	cur_map = mouse_map; cur_map_len = sizeof mouse_map;
 	consumer_presses = consumer_deliveries = pad_deliveries = pad_detaches = 0;
 	bas_present = 0; bas_level = 77;
+	battery_db_used = battery_find_requests = battery_bad_info = battery_bad_chars = battery_stray = 0;
+	battery_service_end = 0x43; battery_value_handle = 0x42;
 	mouse_attached = mouse_events = kb_attached = kb_reports = 0;
 	key_known = 0; expected_ltk = NULL; link_up = 0; tamper = 0;
 	trace_log[0] = 0; central_keys_seen = 0; keys_06_07 = 0;
@@ -1593,6 +1621,39 @@ static void extras_over_le(void)
 	}
 }
 
+static void make_battery_database(int notifications, int own_cccd, int expanded)
+{
+    static const uint8_t base[16]={0xfb,0x34,0x9b,0x5f,0x80,0,0,0x80,0,0x10,0,0,0,0,0,0};
+    static const uint8_t other_128[19]={0x02,0x46,0};
+    static const uint8_t vendor_uuid[16]={0x01,0x23,0x45,0x67,0x89,0xab,0xcd,0xef,1,2,3,4,5,6,7,8};
+    static const uint8_t next_decl[5]={0x12,0x61,0,0x99,0x2a};
+    static const uint16_t filler_handles[5]={0x41,0x43,0x47,0x49,0x4b};
+    unsigned int i;
+    battery_db_used=0; battery_service_end=0x62; battery_value_handle=0x51;
+    for(i=0;i<5;++i) {
+        uint16_t handle=filler_handles[i];
+        if(i==2) battery_db[battery_db_used++]=(struct attr){0x45,0x2803,other_128,19};
+        battery_filler[i][0]=2; battery_filler[i][1]=(uint8_t)(handle+1);
+        battery_filler[i][2]=0; battery_filler[i][3]=0x01; battery_filler[i][4]=0xff;
+        battery_db[battery_db_used++]=(struct attr){handle,0x2803,battery_filler[i],5};
+    }
+    memset(battery_decl,0,sizeof battery_decl);
+    battery_decl[0]=notifications ? 0x12 : 0x02; battery_decl[1]=0x51;
+    if(expanded) {
+        memcpy(battery_decl+3,base,16); battery_decl[15]=0x19; battery_decl[16]=0x2a;
+        battery_db[battery_db_used++]=(struct attr){0x50,0x2803,battery_decl,19};
+    } else {
+        battery_decl[3]=0x19; battery_decl[4]=0x2a;
+        battery_db[battery_db_used++]=(struct attr){0x50,0x2803,battery_decl,5};
+    }
+    battery_db[battery_db_used++]=(struct attr){0x52,0xffff,vendor_uuid,16};
+    for(i=0;i<6;++i)
+        battery_db[battery_db_used++]=(struct attr){(uint16_t)(0x53+i),0x2901,NULL,0};
+    if(own_cccd) battery_db[battery_db_used++]=(struct attr){0x59,0x2902,NULL,0};
+    battery_db[battery_db_used++]=(struct attr){0x60,0x2803,next_decl,5};
+    battery_db[battery_db_used++]=(struct attr){0x62,0x2902,NULL,0};
+}
+
 /* The Battery Service, found after the device is set up. */
 static void battery(void)
 {
@@ -1624,6 +1685,55 @@ static void battery(void)
 	CHECK("a level over 100 is not believed", le()->battery == 55);
 	CHECK("and the mouse still works", le()->state == BTP_LE_READY);
 	mouse_checks();
+}
+
+static void battery_complex_discovery(void)
+{
+    static const uint8_t level55[]={55};
+    unsigned int mode,i, bounded;
+    for(mode=0;mode<3;++mode) {
+        reset_world(); scenario=JUST_WORKS; bas_present=1;
+        make_battery_database(1,1,mode != 0); expanded_descriptors=mode != 0;
+        if(mode==2) peer_mtu=517;
+        battery_stray=1; connect_and_drive(); pump(150);
+        bounded=0;
+        for(i=0;i<find_requests && i<64;++i)
+            if(find_starts[i]>=0x52 && find_starts[i]<=0x5f && find_ends[i]==0x5f) bounded++;
+        CHECK("paged battery discovery finds its own notification descriptor",
+              le()->state==BTP_LE_READY && le()->bat_state==BTP_BAT_DONE &&
+              le()->battery==77 && le()->bat_value==0x51 && le()->bat_end==0x5f &&
+              le()->bat_cccd==0x59 && battery_find_requests>=3 && bounded>=3 &&
+              cccd_writes==2 && cccd_handles[1]==0x59);
+        notify(0x51,level55,sizeof level55); pump(6);
+        CHECK("paged battery notification updates its level", le()->battery==55);
+    }
+    reset_world(); scenario=JUST_WORKS; bas_present=1;
+    make_battery_database(1,0,0); connect_and_drive(); pump(150);
+    CHECK("a later characteristic's CCCD is never used for battery notifications",
+          le()->state==BTP_LE_READY && le()->bat_state==BTP_BAT_DONE && le()->battery==77 &&
+          le()->bat_end==0x5f && le()->bat_cccd==0 && cccd_writes==1);
+
+    reset_world(); scenario=JUST_WORKS; bas_present=1;
+    make_battery_database(0,1,0); connect_and_drive(); pump(150);
+    CHECK("read-only battery level does not search for a notification descriptor",
+          le()->state==BTP_LE_READY && le()->battery==77 && le()->bat_state==BTP_BAT_DONE &&
+          battery_find_requests==0 && cccd_writes==1);
+
+    for(i=1;i<=4;++i) {
+        reset_world(); scenario=JUST_WORKS; bas_present=1;
+        make_battery_database(1,1,0); battery_bad_info=i; connect_and_drive(); pump(150);
+        CHECK("malformed battery descriptors preserve input and avoid notification writes",
+              le()->state==BTP_LE_READY && le()->bat_state==BTP_BAT_DONE && le()->battery==77 &&
+              le()->bat_cccd==0 && cccd_writes==1);
+    }
+    for(i=1;i<=3;++i) {
+        reset_world(); scenario=JUST_WORKS; bas_present=1;
+        make_battery_database(1,1,0); battery_bad_chars=i; connect_and_drive(); pump(150);
+        CHECK("malformed or overlapping battery characteristics do not affect input",
+              le()->state==BTP_LE_READY && le()->bat_state==BTP_BAT_DONE &&
+              le()->battery==0xff && le()->bat_value==0 && cccd_writes==1);
+    }
+    mouse_checks();
 }
 
 static void unreadable_map(void)
@@ -2008,6 +2118,7 @@ int main(void)
 	refusals();
 	extras_over_le();
 	battery();
+	battery_complex_discovery();
 	unreadable_map();
 	page_during_le_setup();
 	always_insufficient();

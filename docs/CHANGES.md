@@ -1,5 +1,16 @@
 # BluetoothVoice changes
 
+## Development build 1.37 (27 Dec 2026)
+
+* Discover Low Energy Battery Level characteristics and their descriptors
+  across multiple ATT responses, including expanded Bluetooth UUIDs.
+* Restrict notification setup to the Battery Level characteristic's own
+  descriptor range. Malformed battery discovery leaves input working and
+  never writes to an unrelated characteristic's notification setting.
+* Host simulations cover paged and read-only battery services, mixed UUIDs,
+  unrelated responses, malformed data and neighbouring characteristics.
+  Physical-device testing remains outstanding.
+
 ## Development build 1.36 (27 Dec 2026)
 
 * Continue Low Energy HID descriptor discovery across multiple ATT replies,

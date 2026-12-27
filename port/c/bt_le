@@ -1281,6 +1281,9 @@ static void subscribe_next(btc_core *core, btp_le *l)
 static void bat_start(btc_core *core, btp_le *l)
 {
     uint8_t p[9];
+    l->bat_service_end = l->bat_end = l->bat_cursor = l->bat_previous_value = 0;
+    l->bat_value = l->bat_cccd = 0;
+    l->bat_notify = 0;
     p[0] = ATT_FIND_BY_VALUE_REQUEST;
     write16(p + 1, 0x0001);
     write16(p + 3, 0xffff);
@@ -1295,6 +1298,12 @@ static void bat_done(btp_le *l)
     l->bat_state = BTP_BAT_DONE;
 }
 
+static void bat_abandon(btp_le *l)
+{
+    l->bat_value = l->bat_cccd = 0;
+    bat_done(l);
+}
+
 static void bat_read(btc_core *core, btp_le *l)
 {
     uint8_t p[3];
@@ -1302,6 +1311,39 @@ static void bat_read(btc_core *core, btp_le *l)
     write16(p + 1, l->bat_value);
     l->bat_state = BTP_BAT_READ;
     att_send(core, l, p, 3);
+}
+
+static void bat_characteristics_request(btc_core *core, btp_le *l)
+{
+    uint8_t p[7];
+    p[0] = ATT_READ_BY_TYPE_REQUEST;
+    write16(p + 1, l->bat_cursor);
+    write16(p + 3, l->bat_service_end);
+    write16(p + 5, 0x2803);
+    l->bat_state = BTP_BAT_CHARACTERISTIC;
+    att_send(core, l, p, sizeof p);
+}
+
+static void bat_descriptor_request(btc_core *core, btp_le *l)
+{
+    uint8_t p[5];
+    p[0] = ATT_FIND_INFO_REQUEST;
+    write16(p + 1, l->bat_cursor);
+    write16(p + 3, l->bat_end);
+    l->bat_state = BTP_BAT_DESCRIPTORS;
+    att_send(core, l, p, sizeof p);
+}
+
+static void bat_found(btc_core *core, btp_le *l)
+{
+    if (l->bat_value == 0) { bat_done(l); return; }
+    if (!l->bat_notify || l->bat_value >= l->bat_end)
+    {
+        bat_read(core, l);
+        return;
+    }
+    l->bat_cursor = (uint16_t)(l->bat_value + 1u);
+    bat_descriptor_request(core, l);
 }
 
 /* Returns 1 when the PDU was the battery search's. */
@@ -1316,62 +1358,102 @@ static int bat_data(btc_core *core, btp_le *l, const uint8_t *p, size_t bytes)
         p[0] != ATT_READ_BY_TYPE_RESPONSE && p[0] != ATT_FIND_INFO_RESPONSE &&
         p[0] != ATT_READ_RESPONSE && p[0] != ATT_WRITE_RESPONSE)
         return 0;
+    /* A stray response must not end or advance this transaction. */
+    if ((p[0] == ATT_ERROR && (bytes < 5 || p[1] != l->waiting_opcode)) ||
+        (p[0] != ATT_ERROR && p[0] != (uint8_t)(l->waiting_opcode + 1u)))
+        return 1;
     l->waiting_opcode = 0;
     if (p[0] == ATT_ERROR)
     {
-        /* No such service or characteristic, or a refusal: the descriptors
-         * and the notification are optional, the rest ends the search. */
-        if (l->bat_state == BTP_BAT_DESCRIPTORS) bat_read(core, l);
-        else if (l->bat_state == BTP_BAT_ENABLE) bat_done(l);
+        if (l->bat_state == BTP_BAT_CHARACTERISTIC && p[4] == 0x0a && l->bat_value)
+        {
+            l->bat_end = l->bat_service_end;
+            bat_found(core, l);
+        }
+        else if (l->bat_state == BTP_BAT_DESCRIPTORS)
+        {
+            l->bat_cccd = 0;
+            bat_read(core, l);
+        }
+        else if (l->bat_state == BTP_BAT_CHARACTERISTIC) bat_abandon(l);
         else bat_done(l);
         return 1;
     }
     switch (l->bat_state)
     {
     case BTP_BAT_SERVICE:
-        if (p[0] != ATT_FIND_BY_VALUE_RESPONSE || bytes < 5) { bat_done(l); break; }
-        l->bat_end = read16(p + 3);
-        q[0] = ATT_READ_BY_TYPE_REQUEST;
-        write16(q + 1, read16(p + 1));
-        write16(q + 3, l->bat_end);
-        write16(q + 5, 0x2803);
-        l->bat_state = BTP_BAT_CHARACTERISTIC;
-        att_send(core, l, q, 7);
+        if (bytes < 5 || (bytes - 1u) % 4u != 0 || bytes > l->waiting_mtu ||
+            read16(p + 1) == 0 || read16(p + 1) > read16(p + 3))
+        { bat_done(l); break; }
+        l->bat_cursor = read16(p + 1);
+        l->bat_service_end = read16(p + 3);
+        bat_characteristics_request(core, l);
         break;
     case BTP_BAT_CHARACTERISTIC:
-        if (p[0] != ATT_READ_BY_TYPE_RESPONSE || bytes < 2 || p[1] != 7)
+    {
+        uint8_t width;
+        uint16_t last = 0;
+        if (bytes < 2 || ((width = p[1]) != 7 && width != 21) || bytes == 2 ||
+            (bytes - 2u) % width != 0 || bytes > l->waiting_mtu)
         {
-            bat_done(l);
+            bat_abandon(l);
             break;
         }
-        for (offset = 2; offset + 7 <= bytes; offset += 7)
-            if (read16(p + offset + 5) == UUID_BATTERY_LEVEL)
-            {
-                l->bat_value = read16(p + offset + 3);
-                l->bat_notify = (p[offset + 2] & 0x10u) != 0;
-                break;
-            }
-        if (l->bat_value == 0) { bat_done(l); break; }
-        if (l->bat_value < l->bat_end)
+        for (offset = 2; offset < bytes; offset += width)
         {
-            q[0] = ATT_FIND_INFO_REQUEST;
-            write16(q + 1, (uint16_t)(l->bat_value + 1u));
-            write16(q + 3, l->bat_end);
-            l->bat_state = BTP_BAT_DESCRIPTORS;
-            att_send(core, l, q, 5);
+            uint16_t declaration = read16(p + offset);
+            uint16_t value = read16(p + offset + 3);
+            if (declaration < l->bat_cursor || declaration > l->bat_service_end ||
+                value <= declaration || value > l->bat_service_end ||
+                (l->bat_previous_value && declaration <= l->bat_previous_value) ||
+                (last && declaration <= last))
+            { bat_abandon(l); return 1; }
+            l->bat_previous_value = value;
+            if (l->bat_value && declaration > l->bat_value)
+            {
+                l->bat_end = (uint16_t)(declaration - 1u);
+                bat_found(core, l);
+                return 1;
+            }
+            if (!l->bat_value && descriptor_uuid(p + offset + 5, width == 7 ? 1 : 2) == UUID_BATTERY_LEVEL)
+            {
+                l->bat_value = value;
+                l->bat_notify = (p[offset + 2] & 0x10u) != 0;
+                if (!l->bat_notify) { bat_read(core, l); return 1; }
+            }
+            last = declaration;
         }
+        if (last >= l->bat_service_end)
+        { l->bat_end = l->bat_service_end; bat_found(core, l); }
         else
-            bat_read(core, l);
+        { l->bat_cursor = (uint16_t)(last + 1u); bat_characteristics_request(core, l); }
         break;
+    }
     case BTP_BAT_DESCRIPTORS:
-        if (p[0] == ATT_FIND_INFO_RESPONSE && bytes >= 2 && p[1] == 1)
-            for (offset = 2; offset + 4 <= bytes; offset += 4)
-                if (read16(p + offset + 2) == UUID_CCCD)
-                    l->bat_cccd = read16(p + offset);
-        bat_read(core, l);
+    {
+        unsigned int width;
+        uint16_t last = 0;
+        if (bytes < 2 || (p[1] != 1 && p[1] != 2))
+        { l->bat_cccd = 0; bat_read(core, l); break; }
+        width = p[1] == 1 ? 4u : 18u;
+        if (bytes == 2 || (bytes - 2u) % width != 0 || bytes > l->waiting_mtu)
+        { l->bat_cccd = 0; bat_read(core, l); break; }
+        for (offset = 2; offset < bytes; offset += width)
+        {
+            uint16_t handle = read16(p + offset);
+            if (handle < l->bat_cursor || handle > l->bat_end ||
+                (last && handle <= last))
+            { l->bat_cccd = 0; bat_read(core, l); return 1; }
+            if (descriptor_uuid(p + offset + 2, p[1]) == UUID_CCCD)
+                l->bat_cccd = handle;
+            last = handle;
+        }
+        if (l->bat_cccd || last == l->bat_end) bat_read(core, l);
+        else { l->bat_cursor = (uint16_t)(last + 1u); bat_descriptor_request(core, l); }
         break;
+    }
     case BTP_BAT_READ:
-        if (p[0] == ATT_READ_RESPONSE && bytes >= 2 && p[1] <= 100)
+        if (bytes == 2 && p[1] <= 100)
         {
             l->battery = p[1];
             ++btc_profile_generation;

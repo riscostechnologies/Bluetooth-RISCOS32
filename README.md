@@ -1,7 +1,7 @@
 # Bluetooth for RISC OS (32-bit)
 
 A Bluetooth host stack for 32-bit RISC OS 5 that works through a USB
-Bluetooth adapter or supported built-in radios. Version 1.36 (development).
+Bluetooth adapter or supported built-in radios. Version 1.37 (development).
 
 - **Audio:** plays the computer's sound through Bluetooth speakers and
   headphones (A2DP, SBC).
@@ -12,6 +12,8 @@ Bluetooth adapter or supported built-in radios. Version 1.36 (development).
   wider report fields.
 - **Keyboard reports:** supports keyboard bitmap reports, including more
   than six simultaneous keys, over classic Bluetooth and Low Energy.
+- **Battery:** shows reported Low Energy battery percentages and follows
+  updates when the device supports battery notifications.
 - **Reconnection:** paired devices come back by themselves at start-up and
   when they wake. Disconnecting a device cancels its pending connection and
   retry attempts; its per-device automatic reconnect setting is also honoured
@@ -191,6 +193,12 @@ needed to find each HID report's descriptors, and follows additional responses
 when descriptor UUID sizes differ or a response is full, as specified by
 [Bluetooth GATT](https://www.bluetooth.com/wp-content/uploads/Files/Specification/HTML/Core-61/out/en/host/generic-attribute-profile--gatt-.html).
 These paths have host simulations; physical-device testing is pending.
+
+Battery Service discovery follows additional characteristic and descriptor
+responses, including expanded Bluetooth UUIDs. Notification setup is limited
+to the Battery Level characteristic's own descriptors; a read-only battery
+level remains available without notifications. These cases have host
+simulations and need physical-device testing.
 
 If an adapter is detected but does not start, double-click `BTReport` inside
 the installed `!Bluetooth` and send the resulting report. When the
