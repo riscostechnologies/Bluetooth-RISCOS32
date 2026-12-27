@@ -22,6 +22,52 @@ run sbc "-x c $T/sbc.c" sbc_encoder
 run uart "-x c $T/uart.c" btuartcalc usb_transport usb_service usb_stream_path rtl_firmware hci_bootstrap hci_frame hci_version
 run mtk-start "-x c $T/mtk_start.c" hci_bootstrap hci_frame hci_version
 run ath3k "-x c $T/ath3k.c" ath3k_boot usb_service usb_transport
+
+# Exercise the real native trace writer, including ring-slot reuse.
+python3 - "$B" "$O/trace-privacy.c" <<'PYTEST'
+from pathlib import Path
+import sys
+src = (Path(sys.argv[1]) / 'port/c/native_usb').read_text()
+start = src.index('static void trace_add(')
+end = src.index('/* Record link lifetimes', start)
+pre = r'''
+#include <assert.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+#include "native_usb.h"
+'''
+post = r'''
+static btv_native_usb device;
+static void check(uint8_t kind, uint8_t event, uint32_t length, uint32_t expected)
+{
+    uint8_t bytes[64]; unsigned i; btv_native_usb_trace *entry;
+    for (i=0;i<sizeof bytes;++i) bytes[i]=(uint8_t)(0x40+i);
+    bytes[0]=event;
+    trace_add(&device,kind,bytes,length);
+    entry=&device.trace[device.trace_sequence % BTV_NATIVE_USB_TRACE];
+    assert(entry->length==length && entry->captured==expected && entry->kind==kind);
+    for(i=0;i<expected;++i) assert(entry->data[i]==bytes[i]);
+    for(i=expected;i<BTV_NATIVE_USB_TRACE_BYTES;++i) assert(entry->data[i]==0);
+}
+int main(void)
+{
+    unsigned i;
+    memset(&device,0xa5,sizeof device); device.trace_sequence=0;
+    check(1,0x0e,64,5); check(1,0x0f,64,6); check(1,0x3e,64,3);
+    check(1,0x18,64,2); check(1,0x0e,2,2); check(1,0,0,0);
+    check(2,0x42,64,4); check(3,0x42,64,4); check(4,0x19,64,3);
+    check(5,0x90,9,9); check(9,0x42,64,0);
+    for(i=0;i<60;++i) check(3,0x42,64,4);
+    puts("native USB traces retain headers only, including after ring reuse");
+    return 0;
+}
+'''
+Path(sys.argv[2]).write_text(pre + src[start:end] + post)
+PYTEST
+gcc $CF -std=c99 "$O/trace-privacy.c" -o "$O/trace-privacy"
+"$O/trace-privacy"
+
 python3 "$T/ath3k_native.py" "$B" "$O/ath3k-native.c"
 gcc $CF -std=c99 "$O/ath3k-native.c" $(src ath3k_boot usb_service usb_transport usb_stream_path) -o "$O/ath3k-native"
 "$O/ath3k-native"

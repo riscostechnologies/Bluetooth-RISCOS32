@@ -1443,8 +1443,13 @@ static void hid_odd(void)
 	CHECK("the mouse was announced to the desktop", mouse_attach_n == 1);
 
 	printf("*BTInfo\n");
+	{
+		extern uint32_t btc_passkey;
+		btc_passkey = 876543;
+	}
 	n = btinfo_text(&core, text, sizeof text);
 	CHECK("it writes a report", n > 200 && n < sizeof text - 1);
+	CHECK("the diagnostic report does not include the pairing passkey", strstr(text, "876543") == 0);
 	CHECK("that says the state and the HID link's protocol and counts",
 	      strstr(text, "BluetoothVoice: ready") != 0 &&
 	      strstr(text, "protocol report") != 0 &&

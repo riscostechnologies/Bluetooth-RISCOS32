@@ -22,7 +22,7 @@ typedef struct btv_native_usb_trace
     uint32_t sequence;          /* 0 = unused */
     uint16_t length;            /* full transfer length */
     uint8_t kind;               /* 1 event in, 2 ACL in, 3 ACL out, 4 command */
-    uint8_t reserved;
+    uint8_t captured;           /* safe header bytes retained in data */
     uint8_t data[BTV_NATIVE_USB_TRACE_BYTES];
 } btv_native_usb_trace;
 

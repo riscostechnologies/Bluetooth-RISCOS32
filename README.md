@@ -1,7 +1,7 @@
 # Bluetooth for RISC OS (32-bit)
 
 A Bluetooth host stack for 32-bit RISC OS 5 that works through a USB
-Bluetooth adapter or supported built-in radios. Version 1.44 (development).
+Bluetooth adapter or supported built-in radios. Version 1.45 (development).
 
 - **Audio:** plays the computer's sound through Bluetooth speakers and
   headphones (A2DP, SBC).
@@ -236,6 +236,11 @@ responses, including expanded Bluetooth UUIDs. Notification setup is limited
 to the Battery Level characteristic's own descriptors; a read-only battery
 level remains available without notifications. These cases have host
 simulations and need physical-device testing.
+
+Diagnostics no longer record fragments of Low Energy pairing keys or display
+pairing passkeys, and native USB traces retain packet headers rather than
+input or pairing payloads. Existing reports and traces made with earlier
+versions may contain pairing information and should be treated as sensitive.
 
 If an adapter is detected but does not start, double-click `BTReport` inside
 the installed `!Bluetooth` and send the resulting report. When the

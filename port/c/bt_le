@@ -340,12 +340,8 @@ static void start_encryption(btc_core *core, btp_le *l, const uint8_t *ltk,
     uint8_t p[28];
     /* Where the key came from: a bond we hold, or one just made. */
     btc_note(l->state == BTP_LE_ENCRYPTING ?
-             "LE encryption with the STORED key, ediv|rand0" :
-             "LE encryption with the key just made, ediv|rand0",
-             (uint32_t)ediv[0] << 24 | (uint32_t)ediv[1] << 16 |
-             (uint32_t)rand[0] << 8 | rand[1]);
-    btc_note("  key first octets", (uint32_t)ltk[0] << 24 |
-             (uint32_t)ltk[1] << 16 | (uint32_t)ltk[2] << 8 | ltk[3]);
+             "LE encryption with the STORED key, link" :
+             "LE encryption with the key just made, link", l->link);
     write16(p, core->links[l->link].handle);
     memcpy(p + 2, rand, 8);
     memcpy(p + 10, ediv, 2);

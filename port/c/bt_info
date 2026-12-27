@@ -17,7 +17,6 @@
 #include <string.h>
 
 extern btv_hid_riscos btp_hid_riscos;
-extern uint32_t btc_passkey;
 
 typedef struct writer
 {
@@ -314,11 +313,11 @@ size_t btinfo_text(btc_core *core, char *out, size_t room)
         (unsigned)s->enc_failures, (unsigned)s->enc_last_status,
         btinfo_status(s->enc_last_status), (unsigned)s->link_keys_stored,
         (unsigned)s->link_keys_replied, (unsigned)s->link_keys_refused);
-    say(&w, "Pairing question: %s; passkey shown %06u; discoverable %s; "
+    say(&w, "Pairing question: %s; discoverable %s; "
             "reconnect at start-up %s (%s)\n",
         core->prompt_kind == 0 ? "none" : core->prompt_kind == 1 ?
         "compare six digits" : "type the passkey",
-        (unsigned)btc_passkey, core->discoverable ? "yes" : "no",
+        core->discoverable ? "yes" : "no",
         btc_rc_enabled() ? "on" : "off",
         core->rc_active ? "still trying" : "finished");
     say(&w, "Pointer: type in use %u (7 = USB mouse, which Bluetooth mice "

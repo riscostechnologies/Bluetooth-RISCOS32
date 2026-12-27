@@ -138,11 +138,13 @@ static void report_trace(unsigned int bytes)
             memcpy(&sequence, e, 4);
             length = (unsigned int)e[4] | ((unsigned int)e[5] << 8);
             kind = e[6] < 5 ? e[6] : 0;
-            count = length < 24 ? length : 24;
+            count = e[7] <= 24 ? e[7] : 0;
+            if (count > length) count = length;
             for (index = 0; index < count; ++index)
                 sprintf(text + index * 3, "%02X ", e[8 + index]);
             text[count * 3] = '\0';
-            crumb("  #%u %s %u: %s", sequence, kinds[kind], length, text);
+            crumb("  #%u %s %u: %s%s", sequence, kinds[kind], length, text,
+                  count < length ? "[payload omitted]" : "");
             trace_printed = sequence;
         }
     }

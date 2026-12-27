@@ -420,18 +420,30 @@ static void trace_add(btv_native_usb *transport, uint8_t kind,
                       const uint8_t *data, uint32_t length)
 {
     btv_native_usb_trace *entry;
-    uint32_t copy;
+    uint32_t copy, limit = 0;
     ++transport->trace_sequence;
     if (transport->trace_sequence == 0) transport->trace_sequence = 1;
     entry = &transport->trace[transport->trace_sequence % BTV_NATIVE_USB_TRACE];
     entry->sequence = transport->trace_sequence;
     entry->length = (uint16_t)length;
     entry->kind = kind;
-    entry->reserved = 0;
-    copy = length < BTV_NATIVE_USB_TRACE_BYTES ? length :
-                                                 BTV_NATIVE_USB_TRACE_BYTES;
+    /* Packet contents can contain keystrokes or pairing material. Retain
+     * only transport headers and diagnostic notes, including on ACL
+     * continuations where there is no L2CAP header to classify safely. */
+    if (kind == 1 && length != 0)
+    {
+        limit = 2;
+        if (data[0] == 0x0e) limit = 5;       /* Command Complete opcode */
+        else if (data[0] == 0x0f) limit = 6;  /* Command Status opcode */
+        else if (data[0] == 0x3e) limit = 3;  /* LE event subcode */
+    }
+    else if (kind == 2 || kind == 3) limit = 4; /* HCI ACL header */
+    else if (kind == 4) limit = 3;              /* HCI command header */
+    else if (kind == 5) limit = 9;              /* internal trace_note */
+    copy = length < limit ? length : limit;
+    entry->captured = (uint8_t)copy;             /* bytes actually retained */
     memset(entry->data, 0, sizeof(entry->data));
-    memcpy(entry->data, data, copy);
+    if (copy != 0) memcpy(entry->data, data, copy);
 }
 
 /* A diagnostic note in the log: code, then two little-endian words. */
@@ -1023,15 +1035,11 @@ static int finish_control_ticket(btv_native_usb *transport,
                                  uint32_t error, uint32_t bytes)
 {
     if (error != 0)
-        trace_note(transport, 0xC0, error,
-                   (uint32_t)ticket->data[0] |
-                   ((uint32_t)ticket->data[1] << 8));
+        trace_note(transport, 0xC0, error, ticket->kind);
     if (ticket->control_status == NULL ||
         !release_control(transport->device.name, ticket->control_status))
     {
-        trace_note(transport, 0xC1, error,
-                   (uint32_t)ticket->data[0] |
-                   ((uint32_t)ticket->data[1] << 8));
+        trace_note(transport, 0xC1, error, ticket->kind);
         return BTV_HOST_BRIDGE_IO_ERROR;
     }
     ticket->control_status = NULL;

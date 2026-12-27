@@ -1306,6 +1306,23 @@ static void pairing_congestion_end_to_end(void)
     }
 }
 
+static void pairing_notes_privacy(void)
+{
+    static const uint8_t sample[16] = {0x71, 0x82, 0x5f, 0xc3};
+    btc_key *key;
+    reset_world();
+    key = btc_key_store(&core, PEER, 1);
+    CHECK("a test bond is available for diagnostic validation", key != NULL);
+    if (key == NULL) return;
+    memcpy(key->key, sample, sizeof sample);
+    core.links[0].state = BTC_LINK_OPEN; core.links[0].le = 1;
+    memcpy(core.links[0].address, PEER, 6);
+    btp_le_link_opened(&core, 0);
+    CHECK("encryption notes retain useful state without including key data",
+          strstr(trace_log, "LE encryption with the STORED key, link") != NULL &&
+          strstr(trace_log, "key first octets") == NULL && strstr(trace_log, "71825fc3") == NULL);
+}
+
 static void negotiated_mtu_over_le(void)
 {
     uint8_t report[504] = {0};
@@ -2564,6 +2581,7 @@ int main(void)
 	att_peer_requests_under_pressure();
 	pairing_queue_recovery();
 	pairing_congestion_end_to_end();
+	pairing_notes_privacy();
 	negotiated_mtu_over_le();
 	multi_report_cache();
 	large_hid_discovery();

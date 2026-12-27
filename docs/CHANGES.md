@@ -1,5 +1,14 @@
 # BluetoothVoice changes
 
+## Development build 1.45 (27 Dec 2026)
+
+* Remove pairing-key fragments and passkeys from diagnostic notes and text
+  reports. The pairing interface still displays a passkey when needed.
+* Limit native USB packet traces to transport headers and safe internal
+  notes, clearing the unused bytes whenever a trace slot is reused.
+* Host tests cover diagnostic output and trace truncation; physical-device
+  testing remains outstanding. Older reports may contain pairing data.
+
 ## Development build 1.44 (27 Dec 2026)
 
 * Retry Low Energy pairing and key-distribution messages when the transmit
