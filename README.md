@@ -19,6 +19,20 @@ Bluetooth adapter or supported built-in radios. Version 1.49 (development).
   retry attempts; its per-device automatic reconnect setting is also honoured
   while a start-up attempt is pending.
 
+## Download and install
+
+Download [Bluetooth 1.49 development](https://www.riscostechnologies.co.uk/downloads/Bluetooth-1.49-dev.zip),
+unpack the archive on RISC OS and double-click `!Install`. The
+[downloads page](https://www.riscostechnologies.co.uk/content/downloads/miscellaneous#bluetooth-091)
+also offers the earlier 1.03 release.
+
+Version 1.49 adds all eight experimental BCM20702 USB firmware filenames to
+the installer ReadMe. It retains the 1.48 device-list background fix and
+short-event checks during discovery and pairing, alongside the wider adapter
+and input support described below. These development changes have host tests;
+the newer chipset paths still need physical RISC OS testing.
+
+
 Tested on a Raspberry Pi CM4 under RISC OS 5.31 with a TP-Link UB400
 (CSR8510) adapter. Realtek RTL8761B adapters, such as the TP-Link UB4A and
 UB500, are sent Realtek's patch at start-up. Firmware for additional
