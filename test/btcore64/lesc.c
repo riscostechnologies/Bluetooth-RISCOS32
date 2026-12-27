@@ -154,6 +154,14 @@ static uint32_t clock_ms = 1000;
 static btc_core core;
 static btc_profiles profiles;
 static btv_host_bridge_completion completion;
+static unsigned int smp_block_opcode, smp_block_remaining, smp_blocked, gatt_before_keys;
+int __real_btc_le_send(btc_core *, uint8_t, uint16_t, const uint8_t *, size_t);
+int __wrap_btc_le_send(btc_core *c, uint8_t link, uint16_t cid, const uint8_t *p, size_t n)
+{
+    if (cid == 6 && n && p[0] == smp_block_opcode && smp_block_remaining)
+    { --smp_block_remaining; ++smp_blocked; return 0; }
+    return __real_btc_le_send(c, link, cid, p, n);
+}
 
 static void push_event(const uint8_t *e, unsigned int n)
 {
@@ -595,6 +603,7 @@ static void att_from_host(const uint8_t *p, unsigned int n)
 	uint16_t a, b, h, off;
 	const struct attr *attrs = paged_db_used ? paged_db : large_db_used ? large_db : db;
 	unsigned int attr_count = paged_db_used ? paged_db_used : large_db_used ? large_db_used : DB_COUNT;
+	if (ask_central_keys && central_keys_seen < 2) ++gatt_before_keys;
 
 	switch (p[0]) {
 	case 0x02:                                /* Exchange MTU */
@@ -840,6 +849,7 @@ static void reset_world(void)
 	pairing_requests = pairing_failed_seen = pk_seen = nonces_seen = confirms_seen = 0;
 	blob_reads = cccd_writes = protocol_writes = 0;
 	hid_properties_override = hid_properties_second_override = confirmations = 0;
+	smp_block_opcode = smp_block_remaining = smp_blocked = gatt_before_keys = 0;
 	fail_map_read = 0;
 	peer_mtu = negotiated_mtu = 23; mtu_requests = mtu_responses = mtu_mode = 0;
 	bad_characteristics = 0;
@@ -1194,6 +1204,106 @@ static void att_peer_requests_under_pressure(void)
           le()->state == BTP_LE_FAILED && !le()->att_server_pending && le()->drop);
     btp_le_link_closed(&core, 0);
     CHECK("disconnect forgets pending peer responses", !le()->active && !le()->att_server_pending);
+}
+
+static void pairing_queue_recovery(void)
+{
+    static const uint8_t response[] = {0x02, 0x03, 0, 0x09, 16, 0, 3};
+    static const uint8_t failed[] = {0x05, 0x08};
+    btc_link *link;
+    unsigned int start, i, cleared;
+
+    reset_world(); link = &core.links[0]; link->state = BTC_LINK_OPEN; link->le = 1;
+    memcpy(link->address, PEER, 6); link->tx_used = BTC_TX_BYTES;
+    btp_le_link_opened(&core, 0);
+    CHECK("pairing request waits when the link queue is full",
+          le()->state == BTP_LE_PAIRING && le()->smp_tx_count == 1 && le()->smp_tx[0][0] == 0x01);
+    btp_le_data(&core, 0, 6, response, sizeof response);
+    CHECK("an early peer response waits for the outgoing request",
+          le()->smp_rx_count == 1 && le()->smp_step == BTP_SMP_RESPONSE && !profiles.sc.owner);
+    link->tx_used = 0; btp_le_pump(&core);
+    CHECK("queued pairing request is sent before processing the retained response",
+          !le()->smp_tx_count && !le()->smp_rx_count && link->tx_used == 13 &&
+          link->tx[6] == 0x01 && le()->smp_step == BTP_SMP_SC_RANDOM && profiles.sc.owner == 1);
+
+    /* The responder requests our identity pair. Only one PDU fits first. */
+    reset_world(); link = &core.links[0]; link->state = BTC_LINK_OPEN; link->le = 1;
+    memcpy(link->address, PEER, 6); link->tx_used = BTC_TX_BYTES;
+    le()->active = 1; le()->state = BTP_LE_PAIRING; le()->smp_step = BTP_SMP_ENCRYPT;
+    le()->sc = 1; le()->key_size = 16; le()->pres[5] = 2; le()->expected_keys = 0;
+    btp_le_secured(&core, 0);
+    CHECK("identity distribution retains both messages and defers discovery",
+          le()->state == BTP_LE_KEYS && le()->smp_tx_count == 2 && le()->smp_gatt_pending &&
+          le()->smp_tx[0][0] == 0x08 && le()->smp_tx[1][0] == 0x09);
+    start = BTC_TX_BYTES - 23; link->tx_used = (uint16_t)start; btp_le_pump(&core);
+    cleared = 1; for (i = 0; i < sizeof le()->smp_tx[1]; ++i) if (le()->smp_tx[1][i]) cleared = 0;
+    CHECK("partial progress preserves order and clears the vacated sensitive slot",
+          le()->state == BTP_LE_KEYS && le()->smp_tx_count == 1 && le()->smp_tx[0][0] == 0x09 &&
+          le()->smp_gatt_pending && link->tx[start+6] == 0x08 && cleared);
+    link->tx_used = 0; btp_le_pump(&core);
+    CHECK("discovery starts only after the second identity message is queued",
+          le()->state == BTP_LE_MTU && !le()->smp_tx_count && !le()->smp_gatt_pending &&
+          link->tx_used == 23 && link->tx[6] == 0x09 && link->tx[20] == 0x02);
+
+    /* Legacy key distribution can contain four consecutive messages. */
+    reset_world(); link = &core.links[0]; link->state = BTC_LINK_OPEN; link->le = 1;
+    memcpy(link->address, PEER, 6); link->tx_used = BTC_TX_BYTES;
+    le()->active = 1; le()->state = BTP_LE_PAIRING; le()->smp_step = BTP_SMP_ENCRYPT;
+    le()->key_size = 16; le()->pres[5] = 3; le()->expected_keys = 0;
+    btp_le_secured(&core, 0);
+    CHECK("all four legacy distribution messages fit the bounded queue",
+          le()->smp_tx_count == 4 && le()->smp_gatt_pending && le()->state == BTP_LE_KEYS);
+    link->tx_used = 0; btp_le_pump(&core);
+    CHECK("legacy distribution remains ordered before MTU discovery",
+          !le()->smp_tx_count && le()->state == BTP_LE_MTU && link->tx_used == 86 &&
+          link->tx[6] == 0x06 && link->tx[29] == 0x07 && link->tx[46] == 0x08 &&
+          link->tx[69] == 0x09 && link->tx[83] == 0x02);
+
+    reset_world(); link = &core.links[0]; link->state = BTC_LINK_OPEN; link->le = 1;
+    memcpy(link->address, PEER, 6); link->tx_used = BTC_TX_BYTES; btp_le_link_opened(&core, 0);
+    btp_le_data(&core, 0, 6, response, sizeof response);
+    btp_le_data(&core, 0, 6, failed, sizeof failed);
+    cleared = 1; for (i = 0; i < sizeof le()->smp_tx; ++i) if (((uint8_t *)le()->smp_tx)[i]) cleared = 0;
+    for (i = 0; i < sizeof le()->smp_rx; ++i) if (((uint8_t *)le()->smp_rx)[i]) cleared = 0;
+    CHECK("a peer pairing failure immediately clears unsent and deferred material",
+          le()->state == BTP_LE_FAILED && !le()->smp_tx_count && !le()->smp_rx_count && cleared);
+
+    reset_world(); link = &core.links[0]; link->state = BTC_LINK_OPEN; link->le = 1;
+    memcpy(link->address, PEER, 6); link->tx_used = BTC_TX_BYTES; btp_le_link_opened(&core, 0);
+    btp_le_data(&core, 0, 6, response, sizeof response);
+    core.now += 30000u; btp_le_pump(&core);
+    CHECK("a stalled pairing queue fails and clears deferred messages",
+          le()->state == BTP_LE_FAILED && !le()->smp_tx_count && !le()->smp_rx_count && le()->drop);
+
+    reset_world(); link = &core.links[0]; link->state = BTC_LINK_OPEN; link->le = 1;
+    memcpy(link->address, PEER, 6); link->tx_used = BTC_TX_BYTES; btp_le_link_opened(&core, 0);
+    btp_le_data(&core, 0, 6, response, sizeof response);
+    btp_le_data(&core, 0, 6, response, sizeof response);
+    btp_le_data(&core, 0, 6, response, sizeof response);
+    CHECK("too many early peer messages fail safely rather than overwrite queued data",
+          le()->state == BTP_LE_FAILED && !le()->smp_tx_count && !le()->smp_rx_count);
+}
+
+static void pairing_congestion_end_to_end(void)
+{
+    static const uint8_t blocked[] = {0x01, 0x0c, 0x08, 0x03};
+    unsigned int i;
+    for (i = 0; i < sizeof blocked; ++i)
+    {
+        reset_world(); scenario = i == 3 ? PASSKEY : JUST_WORKS;
+        smp_block_opcode = blocked[i]; smp_block_remaining = 4;
+        if (blocked[i] == 0x08) ask_central_keys = 1;
+        connect_and_drive();
+        CHECK("complete pairing survives temporary congestion at each SMP stage",
+              smp_blocked == 4 && le()->state == BTP_LE_READY && pairing_requests == 1 &&
+              !mismatches && !le()->smp_tx_count && !le()->smp_rx_count);
+        if (ask_central_keys)
+            CHECK("full pairing sends both identity messages before any ATT discovery",
+                  central_keys_seen == 2 && first_ours_after_device == 2 &&
+                  !keys_before_encryption && !gatt_before_keys);
+        if (scenario == PASSKEY)
+            CHECK("all passkey pairing rounds survive a delayed confirm", round_seen == 20);
+    }
 }
 
 static void negotiated_mtu_over_le(void)
@@ -2452,6 +2562,8 @@ int main(void)
 	keyboard_led_queue();
 	att_queue_recovery();
 	att_peer_requests_under_pressure();
+	pairing_queue_recovery();
+	pairing_congestion_end_to_end();
 	negotiated_mtu_over_le();
 	multi_report_cache();
 	large_hid_discovery();

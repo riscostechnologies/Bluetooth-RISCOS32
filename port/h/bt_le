@@ -83,6 +83,10 @@ typedef struct btp_le
     uint8_t preq[7], pres[7];
     uint8_t tk[16], mrand[16], mconfirm[16], sconfirm[16], srand[16];
     uint8_t ltk[16], ediv[2], rand[8], irk[16], identity[7];
+    /* Pairing PDUs are at most 65 bytes; key distribution can send four. */
+    uint8_t smp_tx_count, smp_tx_len[4], smp_tx[4][65];
+    uint8_t smp_rx_count, smp_rx_len[2], smp_rx[2][65], smp_gatt_pending;
+    uint32_t smp_pending_since;
     /* GATT. */
     uint16_t service_start, service_end, cursor, descriptor_cursor;
     uint16_t att_mtu, waiting_mtu;

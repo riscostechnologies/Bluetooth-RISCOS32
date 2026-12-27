@@ -157,6 +157,9 @@ static void sc_release(btc_core *core, const btp_le *l)
 static void fail(btc_core *core, btp_le *l, uint32_t error)
 {
     sc_release(core, l);
+    memset(l->smp_tx, 0, sizeof(l->smp_tx));
+    memset(l->smp_rx, 0, sizeof(l->smp_rx));
+    l->smp_tx_count = l->smp_rx_count = l->smp_gatt_pending = 0;
     l->att_pending_count = 0;
     l->att_confirm_pending = 0;
     l->att_server_pending = 0;
@@ -214,8 +217,19 @@ static void smp_log(const char *direction, const uint8_t *p, size_t bytes)
 static int smp_send(btc_core *core, btp_le *l, const uint8_t *data,
                     size_t bytes)
 {
+    int result = 0;
+    unsigned int slot = l->smp_tx_count;
+    if (data == NULL || bytes == 0 || bytes > sizeof(l->smp_tx[0]) || slot >= 4)
+    { fail(core, l, 0x27); return -1; }
     smp_log("SMP out, code|length", data, bytes);
-    return btc_le_send(core, l->link, CID_SMP, data, bytes);
+    if (slot == 0) result = btc_le_send(core, l->link, CID_SMP, data, bytes);
+    if (result == 1) return 1;
+    if (result < 0) { fail(core, l, 0x27); return -1; }
+    if (slot == 0) l->smp_pending_since = core->now;
+    memcpy(l->smp_tx[slot], data, bytes);
+    l->smp_tx_len[slot] = (uint8_t)bytes;
+    ++l->smp_tx_count;
+    return 1;
 }
 
 static int att_is_request(uint8_t opcode)
@@ -248,7 +262,8 @@ static int att_send(btc_core *core, btp_le *l, const uint8_t *data,
     if (data == NULL || bytes == 0 || bytes > sizeof(l->att_pending[0]) ||
         slot >= 2)
     { fail(core, l, 0x26); return 0; }
-    if (slot == 0 && !l->att_confirm_pending && !l->att_server_pending)
+    if (slot == 0 && !l->att_confirm_pending && !l->att_server_pending &&
+        !l->smp_tx_count)
         result = att_submit(core, l, data, bytes);
     if (result == 1) return 1;
     if (result < 0) { fail(core, l, 0x26); return 0; }
@@ -348,7 +363,9 @@ static void pairing_failed(btc_core *core, btp_le *l, uint8_t reason)
     uint8_t p[2];
     p[0] = SMP_PAIRING_FAILED;
     p[1] = reason;
-    (void)smp_send(core, l, p, 2);
+    /* Best effort: failure immediately wipes queued pairing material. */
+    smp_log("SMP out, code|length", p, sizeof p);
+    (void)btc_le_send(core, l->link, CID_SMP, p, sizeof p);
     fail(core, l, 0x40u | reason);
 }
 
@@ -898,6 +915,8 @@ static void keys_check(btc_core *core, btp_le *l)
     /* Core spec Vol 3 Part H 3.6.1: the responder distributes first; the
      * initiator's keys follow once all of the responder's have arrived. */
     send_keys(core, l);
+    if (l->state == BTP_LE_FAILED) return;
+    if (l->smp_tx_count || l->smp_rx_count) { l->smp_gatt_pending = 1; return; }
     begin_gatt(core, l);
 }
 
@@ -919,12 +938,12 @@ static void send_keys(btc_core *core, btp_le *l)
         btv_aes_cmac(secret, label, 2, tag);
         p[0] = SMP_ENCRYPTION_INFO;
         memcpy(p + 1, tag, 16);
-        (void)smp_send(core, l, p, 17);
+        if (smp_send(core, l, p, 17) < 0) return;
         label[0] = 'E';
         btv_aes_cmac(secret, label, 2, tag);
         p[0] = SMP_MASTER_ID;
         memcpy(p + 1, tag, 10);
-        (void)smp_send(core, l, p, 11);
+        if (smp_send(core, l, p, 11) < 0) return;
     }
     if (l->pres[5] & KEY_ID)
     {
@@ -932,11 +951,11 @@ static void send_keys(btc_core *core, btp_le *l)
         btv_aes_cmac(secret, label, 2, tag);
         p[0] = SMP_IDENTITY_INFO;
         memcpy(p + 1, tag, 16);
-        (void)smp_send(core, l, p, 17);
+        if (smp_send(core, l, p, 17) < 0) return;
         p[0] = SMP_IDENTITY_ADDRESS;
         p[1] = 0;                                 /* public */
         memcpy(p + 2, core->info.address, 6);
-        (void)smp_send(core, l, p, 8);
+        if (smp_send(core, l, p, 8) < 0) return;
     }
 }
 
@@ -1637,7 +1656,8 @@ static void use_cache(btc_core *core, btp_le *l, btc_key *key)
 static void try_mtu(btc_core *core, btp_le *l)
 {
     uint8_t p[3];
-    if (l->mtu_pending || l->att_confirm_pending || l->att_server_pending) return;
+    if (l->mtu_pending || l->att_confirm_pending || l->att_server_pending ||
+        l->smp_tx_count || l->smp_rx_count) return;
     p[0] = ATT_MTU_REQUEST;
     write16(p + 1, ATT_LOCAL_MTU);
     if (btc_le_send(core, l->link, CID_ATT, p, sizeof p) == 1)
@@ -2197,6 +2217,45 @@ void btp_le_link_closed(btc_core *core, uint8_t link)
     btp_le_init(core, link);
 }
 
+/* Resume queued pairing output in order, then process any peer PDUs that
+ * arrived while that output was blocked. Keep key distribution ahead of
+ * locally initiated GATT discovery. */
+static void smp_flush(btc_core *core, btp_le *l)
+{
+    while (l->smp_tx_count)
+    {
+        int result = btc_le_send(core, l->link, CID_SMP,
+                                 l->smp_tx[0], l->smp_tx_len[0]);
+        if (result == 0) return;
+        if (result < 0) { fail(core, l, 0x27); return; }
+        --l->smp_tx_count;
+        memmove(l->smp_tx, l->smp_tx + 1, l->smp_tx_count * sizeof(l->smp_tx[0]));
+        memmove(l->smp_tx_len, l->smp_tx_len + 1, l->smp_tx_count);
+        memset(l->smp_tx[l->smp_tx_count], 0, sizeof(l->smp_tx[0]));
+        l->smp_tx_len[l->smp_tx_count] = 0;
+        l->smp_pending_since = core->now;
+    }
+    while (l->smp_rx_count && !l->smp_tx_count && l->state != BTP_LE_FAILED)
+    {
+        uint8_t p[65];
+        unsigned int bytes = l->smp_rx_len[0];
+        memcpy(p, l->smp_rx[0], bytes);
+        --l->smp_rx_count;
+        memmove(l->smp_rx, l->smp_rx + 1, l->smp_rx_count * sizeof(l->smp_rx[0]));
+        memmove(l->smp_rx_len, l->smp_rx_len + 1, l->smp_rx_count);
+        memset(l->smp_rx[l->smp_rx_count], 0, sizeof(l->smp_rx[0]));
+        l->smp_rx_len[l->smp_rx_count] = 0;
+        smp_data(core, l, p, bytes);
+        memset(p, 0, sizeof(p));
+    }
+    if (!l->smp_tx_count && !l->smp_rx_count && l->smp_gatt_pending &&
+        l->state != BTP_LE_FAILED)
+    {
+        l->smp_gatt_pending = 0;
+        begin_gatt(core, l);
+    }
+}
+
 void btp_le_data(btc_core *core, uint8_t link, uint16_t cid,
                  const uint8_t *data, size_t bytes)
 {
@@ -2205,7 +2264,16 @@ void btp_le_data(btc_core *core, uint8_t link, uint16_t cid,
     if (cid == CID_SMP)
     {
         smp_log("SMP in, code|length", data, bytes);
-        smp_data(core, l, data, bytes);
+        if (bytes && l->smp_tx_count && data[0] != SMP_PAIRING_FAILED)
+        {
+            unsigned int slot = l->smp_rx_count;
+            if (bytes > sizeof(l->smp_rx[0]) || slot >= 2)
+            { fail(core, l, 0x27); return; }
+            memcpy(l->smp_rx[slot], data, bytes);
+            l->smp_rx_len[slot] = (uint8_t)bytes;
+            ++l->smp_rx_count;
+        }
+        else smp_data(core, l, data, bytes);
     }
     else if (cid == CID_ATT) att_data(core, l, data, bytes);
 }
@@ -2293,6 +2361,14 @@ void btp_le_pump(btc_core *core)
             else if (!l->att_confirm_pending && l->state != BTP_LE_FAILED)
                 att_server_flush(core, l);
         }
+        if (l->smp_tx_count)
+        {
+            if ((uint32_t)(core->now - l->smp_pending_since) >= STEP_TIMEOUT_MS)
+                fail(core, l, 0x27);
+            else if (!l->att_confirm_pending && !l->att_server_pending &&
+                     l->state != BTP_LE_FAILED)
+                smp_flush(core, l);
+        }
         if (l->att_pending_count &&
             (uint32_t)(core->now - l->att_pending_since) >= STEP_TIMEOUT_MS)
         {
@@ -2308,7 +2384,7 @@ void btp_le_pump(btc_core *core)
                 fail(core, l, 0x26);
         }
         if (l->att_pending_count && !l->att_confirm_pending && !l->att_server_pending &&
-            l->state != BTP_LE_FAILED)
+            !l->smp_tx_count && l->state != BTP_LE_FAILED)
             att_flush(core, l);
         if (l->state == BTP_LE_MTU && !l->mtu_pending)
             try_mtu(core, l);
@@ -2317,7 +2393,7 @@ void btp_le_pump(btc_core *core)
             l->drop = 0;
             (void)btc_disconnect(core, core->links[index].address);
         }
-        if (l->state == BTP_LE_KEYS && l->sc &&
+        if (l->state == BTP_LE_KEYS && l->sc && !l->smp_gatt_pending &&
             core->now - l->step_started >= KEYS_GRACE_MS)
         {
             /* Bonded; the device is slow with (or has none of) its
@@ -2325,14 +2401,20 @@ void btp_le_pump(btc_core *core)
             btc_note("identity keys late: going on", l->received_keys);
             store_bond(core, l);
             send_keys(core, l);
-            begin_gatt(core, l);
+            if (l->state != BTP_LE_FAILED)
+            {
+                if (l->smp_tx_count || l->smp_rx_count) l->smp_gatt_pending = 1;
+                else begin_gatt(core, l);
+            }
         }
         if (l->bat_state == BTP_BAT_WAIT && l->state == BTP_LE_READY &&
             (int32_t)(core->now - l->bat_at) >= 0 && l->waiting_opcode == 0 &&
-            l->att_pending_count == 0 && !l->att_confirm_pending && !l->att_server_pending)
+            l->att_pending_count == 0 && !l->att_confirm_pending && !l->att_server_pending &&
+            !l->smp_tx_count)
             bat_start(core, l);
         if (l->keyboard && l->keyboard_out != 0 && l->state == BTP_LE_READY &&
-            l->att_pending_count == 0 && !l->att_confirm_pending && !l->att_server_pending)
+            l->att_pending_count == 0 && !l->att_confirm_pending && !l->att_server_pending &&
+            !l->smp_tx_count)
         {
             uint32_t flags = btp_hid_riscos.led_flags;
             uint8_t leds = btv_hid_keyboard_leds(flags);

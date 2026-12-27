@@ -1,5 +1,15 @@
 # BluetoothVoice changes
 
+## Development build 1.44 (27 Dec 2026)
+
+* Retry Low Energy pairing and key-distribution messages when the transmit
+  queue is full, preserving their order before starting GATT discovery.
+* Bound and defer early peer messages until queued pairing output is sent;
+  clear retained pairing data on failure or disconnect.
+* Host simulations cover complete pairing with congestion at several stages,
+  passkey entry, key distribution, timeout and cleanup. Physical-device
+  testing remains outstanding.
+
 ## Development build 1.43 (27 Dec 2026)
 
 * Retain replies to peer-initiated ATT requests when the link queue is full.
