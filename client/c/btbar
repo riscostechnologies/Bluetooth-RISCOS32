@@ -18,8 +18,8 @@
 #include <string.h>
 
 #define TASK_NAME "Bluetooth"
-#define VERSION_TEXT "1.47 (27-Dec-26)"
-#define VOICE_VERSION 147
+#define VERSION_TEXT "1.48 (27-Dec-26)"
+#define VOICE_VERSION 148
 
 #define SWI_CORE 0x000d7bc8
 #define SWI_SCAN 0x000d7bc9
@@ -895,7 +895,7 @@ static int shown_empty = -1;
 static void create_devices_window(void)
 {
     static bt_icon_spec icons[D_COUNT];
-    const unsigned int on_white = (0x1u | 0x10u | 0x100u | (7u << 24) | (0u << 28));
+    const unsigned int row_label = bt_flags_label();
     const unsigned int grey_text = (bt_flags_label() & ~(15u << 24)) | (COL_GREY << 24);
     int row, bottom = LIST_TOP - LIST_ROWS * ROW_HEIGHT;
     int height = -bottom + 120;
@@ -925,15 +925,15 @@ static void create_devices_window(void)
         strcpy(row_sprite[row], "Sdv_other_g");
         icons[ROW_ICON(row, R_CARD)] = (bt_icon_spec){ 16, y0,
             DEVICES_WIDTH - 16, y1,
-            0x20u | (3u << 12) | (7u << 24) | hidden, "", NULL, 1 };
+            0x20u | (3u << 12) | (7u << 24) | (1u << 28) | hidden, "", NULL, 1 };
         icons[ROW_ICON(row, R_BADGE)] = (bt_icon_spec){ 28, y0 + 2, 108, y0 + 82,
-            on_white | 0x2u | hidden, "", row_sprite[row], 4 };
+            row_label | 0x2u | hidden, "", row_sprite[row], 4 };
         icons[ROW_ICON(row, R_NAME)] = (bt_icon_spec){ 124, y0 + 44, DEVICES_WIDTH - 440, y1 - 2,
-            on_white | hidden, "", NULL, 64 };
+            row_label | hidden, "", NULL, 64 };
         icons[ROW_ICON(row, R_DETAIL)] = (bt_icon_spec){ 124, y0 + 6, DEVICES_WIDTH - 440, y0 + 44,
-            (on_white & ~(15u << 24)) | (COL_GREY << 24) | hidden, "", NULL, 96 };
+            (row_label & ~(15u << 24)) | (COL_GREY << 24) | hidden, "", NULL, 96 };
         icons[ROW_ICON(row, R_STATE)] = (bt_icon_spec){ DEVICES_WIDTH - 440, y0 + 4, DEVICES_WIDTH - 188, y1 - 4,
-            on_white | 0x200u | hidden, "", NULL, 24 };
+            row_label | 0x200u | hidden, "", NULL, 24 };
         icons[ROW_ICON(row, R_ACTION)] = (bt_icon_spec){ DEVICES_WIDTH - 172, y0 + 18, DEVICES_WIDTH - 16, y1 - 18,
             bt_flags_action() | hidden, "", "R5,3", 24 };
     }

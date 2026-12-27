@@ -1,5 +1,15 @@
 # BluetoothVoice changes
 
+## Development build 1.48 (27 Dec 2026)
+
+* Match device-row backgrounds and text to the Devices dialog colour.
+* Check complete Low Energy advertising reports, including all signal-strength
+  bytes, before reading or processing any report.
+* Ignore truncated classic inquiry and pairing events without reading missing
+  fields, clearing prompts or automatically confirming a pairing.
+* Host simulations and address/undefined-behaviour sanitizer tests cover
+  truncated events. Physical-device testing remains outstanding.
+
 ## Development build 1.47 (27 Dec 2026)
 
 * Recognise four additional documented BCM20702 USB identities, including
