@@ -954,6 +954,38 @@ static void short_keyboard_over_le(void)
     capture_keyboard_state=0;
 }
 
+static void keyboard_led_queue(void)
+{
+    static const uint8_t boot_notification[] = { 0x1b, 0x31, 0, 0, 0, 4, 0, 0, 0, 0, 0 };
+    btc_link *link;
+    reset_world();
+    link = &core.links[0];
+    link->state = BTC_LINK_OPEN; link->le = 1;
+    le()->active = 1; le()->state = BTP_LE_READY; le()->fast_link = 1;
+    le()->keyboard_in = 0x31; le()->keyboard_out = 0x32;
+    le()->bat_state = BTP_BAT_DONE;
+    btp_hid_riscos.led_flags = 0;
+    btp_le_data(&core, 0, 4, boot_notification, sizeof boot_notification);
+    CHECK("boot keyboard schedules an initial LED synchronisation", le()->keyboard && le()->leds == 0xff);
+    link->tx_used = BTC_TX_BYTES;
+    btp_le_pump(&core);
+    CHECK("a full transmit queue retains the pending initial LED state", le()->leds == 0xff && link->tx_used == BTC_TX_BYTES);
+    link->tx_used = 0;
+    btp_le_pump(&core);
+    CHECK("initial LED state retries with the boot output handle", le()->leds == 0 && link->tx_used == 10 &&
+          link->tx[6] == 0x52 && link->tx[7] == 0x32 && link->tx[8] == 0 && link->tx[9] == 0);
+    link->tx_used = BTC_TX_BYTES; btp_hid_riscos.led_flags = BTV_RISCOS_LED_CAPS;
+    btp_le_pump(&core);
+    CHECK("a later LED change remains pending while the queue is full", le()->leds == 0);
+    btp_hid_riscos.led_flags = BTV_RISCOS_LED_NUM;
+    link->tx_used = 0; btp_le_pump(&core);
+    CHECK("the retry sends the latest LED state", le()->leds == BTV_HID_LED_NUM &&
+          link->tx_used == 10 && link->tx[9] == BTV_HID_LED_NUM);
+    link->tx_used = 0; btp_le_pump(&core);
+    CHECK("an accepted LED update is not repeatedly queued", link->tx_used == 0);
+    btp_hid_riscos.led_flags = 0;
+}
+
 static void negotiated_mtu_over_le(void)
 {
     uint8_t report[504] = {0};
@@ -2110,6 +2142,7 @@ int main(void)
 	fast_reconnect();
 	split_pointer_over_le();
 	short_keyboard_over_le();
+	keyboard_led_queue();
 	negotiated_mtu_over_le();
 	multi_report_cache();
 	large_hid_discovery();

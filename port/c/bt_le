@@ -1823,6 +1823,7 @@ static void notification(btc_core *core, btp_le *l, const uint8_t *p,
         {
             if (!btv_hid_riscos_keyboard_attach(&btp_hid_riscos)) return;
             l->keyboard = 1;
+            l->leds = 0xff; /* boot output has a known layout; synchronise it */
             link->flags |= BTC_DEV_HID | BTC_DEV_KEYBOARD;
         }
         btv_hid_riscos_keyboard_report(&btp_hid_riscos, &l->kb, p + 3,
@@ -2155,8 +2156,9 @@ void btp_le_pump(btc_core *core)
                 p[0] = ATT_WRITE_COMMAND;
                 write16(p + 1, l->keyboard_out);
                 p[3] = leds;
-                (void)btc_le_send(core, l->link, CID_ATT, p, 4);
-                l->leds = leds;
+                /* A full ACL queue is temporary: retry on the next pump. */
+                if (btc_le_send(core, l->link, CID_ATT, p, 4) == 1)
+                    l->leds = leds;
             }
         }
         if (l->state != BTP_LE_READY && l->state != BTP_LE_FAILED &&

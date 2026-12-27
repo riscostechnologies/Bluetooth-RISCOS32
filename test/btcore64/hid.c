@@ -97,6 +97,18 @@ int main(void)
 	log.count = 0;
 	btv_hid_keyboard_report(&kb, rollover, sizeof(rollover), &sink);
 	CHECK("an ErrorRollOver report is ignored", log.count == 0);
+	{
+		unsigned int error, slot;
+		uint8_t bad[] = { 0, 0, 0, 0, 0, 0, 0, 0 };
+		for (error = 1; error <= 3; ++error)
+			for (slot = 0; slot < 6; ++slot) {
+				memset(bad + 2, 0, 6);
+				bad[2 + slot] = (uint8_t)error;
+				btv_hid_keyboard_report(&kb, bad, sizeof bad, &sink);
+			}
+		CHECK("all boot keyboard error usages in every slot preserve held keys and modifiers",
+		      log.count == 0);
+	}
 	btv_hid_keyboard_release_all(&kb, &sink);
 	CHECK("disconnecting releases the held keys", log.count == 2);
 	CHECK("a LED mask is a boot output report byte",

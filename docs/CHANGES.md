@@ -1,5 +1,14 @@
 # BluetoothVoice changes
 
+## Development build 1.40 (27 Dec 2026)
+
+* Retry Low Energy keyboard LED changes when the ACL transmit queue is full;
+  boot-mode keyboards also synchronise the initial LED state.
+* Ignore a boot-keyboard report when any key slot contains a keyboard error
+  usage, preserving held keys and modifiers until a valid report arrives.
+* Host simulations cover congestion, retries and errors in every key slot.
+  Physical-device testing remains outstanding.
+
 ## Development build 1.39 (27 Dec 2026)
 
 * Include recognised boot-only adapters in USB fallback when another radio

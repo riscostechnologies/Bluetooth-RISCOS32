@@ -127,8 +127,11 @@ void btv_hid_keyboard_report(btv_hid_keyboard *k, const uint8_t *report,
     uint8_t now[16];
     unsigned int index, key, bit, changed;
     if (report == NULL || bytes < 8u) return;
-    /* usbkboard ignores the whole report in the phantom state. */
-    if (report[2] == ERROR_ROLLOVER) return;
+    /* Keyboard error usages invalidate the key array. Some devices place an
+     * error after a normal key instead of filling every slot with rollover. */
+    for (index = 0; index < KEYCODES; ++index)
+        if (report[2u + index] >= ERROR_ROLLOVER &&
+            report[2u + index] <= 3u) return;
 
     /* Each modifier bit that changed. */
     changed = (unsigned int)(report[0] ^ k->last[0]);

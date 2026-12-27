@@ -1,7 +1,7 @@
 # Bluetooth for RISC OS (32-bit)
 
 A Bluetooth host stack for 32-bit RISC OS 5 that works through a USB
-Bluetooth adapter or supported built-in radios. Version 1.39 (development).
+Bluetooth adapter or supported built-in radios. Version 1.40 (development).
 
 - **Audio:** plays the computer's sound through Bluetooth speakers and
   headphones (A2DP, SBC).
@@ -163,6 +163,11 @@ report's button state, including when a report is truncated. This prevents a
 movement-only report from releasing a held button. The change has been tested
 with simulated classic Bluetooth and Low Energy mice; physical-device testing
 is still needed.
+
+Low Energy keyboard LED updates retry when the transmit queue is full.
+Boot-mode keyboards also receive an initial LED synchronisation and ignore
+keyboard error codes in any key slot, preserving held keys until a valid
+report arrives. These paths have host tests but need physical-device testing.
 
 Short keyboard reports leave incomplete key or modifier groups unchanged;
 complete groups can still update. Partially received pointer axes produce no
