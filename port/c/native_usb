@@ -627,6 +627,14 @@ int btv_native_usb_exclude_failed(const btv_native_usb *transport)
     return 1;
 }
 
+/* Boot-only radios must be eligible everywhere HCI radios are considered. */
+static int decode_start_candidate(const uint8_t *record, unsigned int size,
+                                  btv_usb_device *device)
+{
+    return btv_usb_service_decode(record, size, 0, device) == BTV_USB_READY ||
+           btv_usb_service_ar3011(record, size, device) == BTV_USB_READY;
+}
+
 int btv_native_usb_has_alternative(const btv_native_usb *transport)
 {
     btv_usb_device candidate;
@@ -640,7 +648,7 @@ int btv_native_usb_has_alternative(const btv_native_usb *transport)
         memcpy(&next, answer, sizeof(next));
         record = answer + sizeof(next);
         size = (unsigned int)record[0] | ((unsigned int)record[1] << 8);
-        if (!found && btv_usb_service_decode(record, size, 0, &candidate) == BTV_USB_READY &&
+        if (!found && decode_start_candidate(record, size, &candidate) &&
             strcmp(candidate.name, transport->device.name) != 0 &&
             !start_failed_name(candidate.name) && supports_async_control(candidate.name))
             found = 1;
@@ -670,8 +678,7 @@ int btv_native_usb_inspect(btv_native_usb *transport)
         memcpy(&next, answer, sizeof(next));
         record = answer + sizeof(next);
         size = (unsigned int)record[0] | ((unsigned int)record[1] << 8);
-        if ((btv_usb_service_decode(record, size, 0, &device) == BTV_USB_READY ||
-             btv_usb_service_ar3011(record, size, &device) == BTV_USB_READY) &&
+        if (decode_start_candidate(record, size, &device) &&
             !start_failed_name(device.name))
         {
             uint8_t candidate_async = (uint8_t)supports_async_control(device.name);
@@ -795,32 +802,38 @@ int btv_native_usb_open(btv_native_usb *transport)
 {
     btv_usb_device initial, candidate;
     uint8_t *answer, *next, *record;
-    unsigned int size;
+    unsigned int size, pass;
     int opened, valid;
     if (transport == NULL || !transport->detected || transport->opened ||
         transport->removed || transport->quarantined || !transport->async_control)
         return 0;
     if (open_selected(transport)) return 1;
     initial = transport->device;
-    if (!service_connected(&answer)) return 0;
     opened = 0;
     valid = 1;
-    while (answer != NULL)
+    /* Try already-running HCI radios first, regardless of enumeration order.
+     * Scan a second time for boot-only devices without storing an unbounded
+     * list on the small supervisor stack. */
+    for (pass = 0; pass < 2 && !opened && valid; ++pass)
     {
-        memcpy(&next, answer, sizeof(next));
-        record = answer + sizeof(next);
-        size = (unsigned int)record[0] | ((unsigned int)record[1] << 8);
-        if (!opened &&
-            btv_usb_service_decode(record, size, 0, &candidate) == BTV_USB_READY &&
-            strcmp(candidate.name, initial.name) != 0 &&
-            !start_failed_name(candidate.name) &&
-            supports_async_control(candidate.name))
+        if (!service_connected(&answer)) { valid = 0; break; }
+        while (answer != NULL)
         {
-            transport->device = candidate;
-            opened = open_selected(transport);
+            memcpy(&next, answer, sizeof(next));
+            record = answer + sizeof(next);
+            size = (unsigned int)record[0] | ((unsigned int)record[1] << 8);
+            if (valid && !opened && decode_start_candidate(record, size, &candidate) &&
+                (candidate.bootloader != 0) == (pass != 0) &&
+                strcmp(candidate.name, initial.name) != 0 &&
+                !start_failed_name(candidate.name) &&
+                supports_async_control(candidate.name))
+            {
+                transport->device = candidate;
+                opened = open_selected(transport);
+            }
+            if (!free_service_record(answer)) valid = 0;
+            answer = next;
         }
-        if (!free_service_record(answer)) valid = 0;
-        answer = next;
     }
     if (!valid && opened)
     {

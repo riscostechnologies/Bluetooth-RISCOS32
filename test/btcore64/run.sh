@@ -219,7 +219,7 @@ int main(void) {
         reset(); setup(2,"USB1","USB3"); usb1_async=1; fail_stage=2;
         assert(btv_host_bridge_inspect(&info));
         assert(!btv_native_usb_open(&native_backend) && !native_backend.opened &&
-               !strcmp(native_backend.device.name,"USB1") && n_opened==n_closed && freed==4);
+               !strcmp(native_backend.device.name,"USB1") && n_opened==n_closed && freed==6);
     }
     {
         uint32_t error=99;

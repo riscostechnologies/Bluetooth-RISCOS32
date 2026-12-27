@@ -1,5 +1,14 @@
 # BluetoothVoice changes
 
+## Development build 1.39 (27 Dec 2026)
+
+* Include recognised boot-only adapters in USB fallback when another radio
+  is busy or fails startup. Prefer already-running HCI adapters, and require
+  asynchronous control for either type.
+* Host simulations cover mixed HCI and AR3011 adapters, multiple boot
+  devices, unavailable control and service-record errors. Physical-device
+  testing remains outstanding.
+
 ## Development build 1.38 (27 Dec 2026)
 
 * Add experimental Atheros AR3011 boot-only USB discovery and firmware

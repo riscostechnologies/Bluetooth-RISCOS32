@@ -43,8 +43,9 @@ pre = r'''
 #define ATH3K_CONTROL_KIND 9u
 struct node { struct node *next; uint8_t record[128]; };
 static struct node nodes[3];
-static int node_count, opened, closed, freed_records, fail_release, firmware_frees, bad_image;
+static int node_count, opened, closed, freed_records, fail_release, fail_record, firmware_frees, bad_image;
 static int fail_output, submit_failure;
+static const char *busy_device, *no_async_device;
 static uint32_t clock_cs, streamed, header_submissions, output_blocks;
 static volatile uint8_t control_status;
 static uint8_t *expected;
@@ -52,11 +53,11 @@ static int service_connected(uint8_t **out) {
     int i; for(i=0;i<node_count;++i) nodes[i].next=i+1<node_count?&nodes[i+1]:NULL;
     *out=node_count?(uint8_t *)&nodes[0]:NULL; return 1;
 }
-static int free_service_record(void *p) { (void)p; ++freed_records; return 1; }
+static int free_service_record(void *p) { (void)p; return ++freed_records != fail_record; }
 int btv_native_usb_reap(btv_native_usb *t) { return !t->quarantined; }
-static int supports_async_control(const char *p) { (void)p; return 1; }
+static int supports_async_control(const char *p) { return !no_async_device || strcmp(p,no_async_device); }
 static int supports_control_length(const char *p) { (void)p; return 1; }
-static int open_handle(const char *p,int output) { (void)p;(void)output; return ++opened; }
+static int open_handle(const char *p,int output) { (void)output; if(busy_device && strstr(p,busy_device))return 0; return ++opened; }
 static void close_handle(int h) { if(h) ++closed; }
 static int devicefs_handle(const char *p,int h,uint32_t *owner,uint32_t *stream)
 { (void)p;(void)h;*owner=55;*stream=77;return 1; }
@@ -114,7 +115,7 @@ static void node(int index,const char *name,int boot,int bus) {
 }
 static void setup(btv_native_usb *t) {
     memset(t,0,sizeof *t);memset(nodes,0,sizeof nodes);node_count=1;node(0,"USB1",1,1);
-    opened=closed=freed_records=fail_release=firmware_frees=bad_image=fail_output=submit_failure=0;
+    opened=closed=freed_records=fail_release=fail_record=firmware_frees=bad_image=fail_output=submit_failure=0;busy_device=no_async_device=NULL;
     clock_cs=streamed=header_submissions=output_blocks=0;control_status=0;
     btv_native_usb_reset_start_failures();
     assert(btv_native_usb_inspect(t) && t->device.bootloader && t->async_control);
@@ -186,6 +187,44 @@ int main(void) {
 
     memset(&t,0,sizeof t);node_count=2;node(0,"USB1",1,1);node(1,"USB2",0,1);
     btv_native_usb_reset_start_failures();assert(btv_native_usb_inspect(&t) && !t.device.bootloader && !strcmp(t.device.name,"USB2"));
+    /* An occupied HCI adapter can fall back to a boot-only controller. */
+    busy_device="USB2";opened=closed=0;
+    assert(btv_native_usb_open(&t) && t.device.bootloader && !strcmp(t.device.name,"USB1") && opened==1);
+    assert(btv_native_usb_close(&t)==BTV_HOST_BRIDGE_OK && opened==closed);
+
+    /* A running HCI alternative wins even when a boot device is listed first. */
+    memset(&t,0,sizeof t);node_count=3;node(0,"USB1",1,1);node(1,"USB2",0,1);node(2,"USB3",0,1);
+    busy_device="USB2";opened=closed=0;btv_native_usb_reset_start_failures();
+    assert(btv_native_usb_inspect(&t) && !strcmp(t.device.name,"USB2"));
+    assert(btv_native_usb_open(&t) && !t.device.bootloader && !strcmp(t.device.name,"USB3") && opened==3);
+    assert(btv_native_usb_close(&t)==BTV_HOST_BRIDGE_OK && opened==closed);
+
+    /* Startup failure can exclude a radio and discover the AR3011 next. */
+    memset(&t,0,sizeof t);node_count=2;node(0,"USB1",1,1);node(1,"USB2",0,1);
+    busy_device=NULL;opened=closed=0;btv_native_usb_reset_start_failures();
+    assert(btv_native_usb_inspect(&t) && btv_native_usb_open(&t));
+    assert(btv_native_usb_has_alternative(&t) && btv_native_usb_exclude_failed(&t));
+    assert(btv_native_usb_close(&t)==BTV_HOST_BRIDGE_OK);
+    assert(btv_native_usb_inspect(&t) && t.device.bootloader && !strcmp(t.device.name,"USB1"));
+    assert(btv_native_usb_open(&t));assert(btv_native_usb_close(&t)==BTV_HOST_BRIDGE_OK && opened==closed);
+
+    /* A boot device without asynchronous control cannot be a fallback. */
+    memset(&t,0,sizeof t);node_count=2;node(0,"USB1",1,1);node(1,"USB2",0,1);
+    no_async_device="USB1";busy_device=NULL;opened=closed=0;btv_native_usb_reset_start_failures();
+    assert(btv_native_usb_inspect(&t) && btv_native_usb_open(&t));
+    assert(!btv_native_usb_has_alternative(&t));
+    assert(btv_native_usb_close(&t)==BTV_HOST_BRIDGE_OK && opened==closed);
+    no_async_device=NULL;
+
+    /* Try more than one boot device; a failed record release unwinds opens. */
+    memset(&t,0,sizeof t);node_count=2;node(0,"USB1",1,1);node(1,"USB2",1,1);
+    busy_device="USB1";opened=closed=freed_records=0;btv_native_usb_reset_start_failures();
+    assert(btv_native_usb_inspect(&t) && btv_native_usb_open(&t) && !strcmp(t.device.name,"USB2"));
+    assert(btv_native_usb_close(&t)==BTV_HOST_BRIDGE_OK && opened==closed);
+    memset(&t,0,sizeof t);opened=closed=freed_records=0;fail_record=0;
+    assert(btv_native_usb_inspect(&t));fail_record=freed_records+4;
+    assert(!btv_native_usb_open(&t) && !t.opened && !strcmp(t.device.name,"USB1") && opened==closed);
+    fail_record=0;busy_device=NULL;
     free(expected);puts("AR3011 native upload, ownership, re-enumeration and failure cases passed");return 0;
 }
 '''
